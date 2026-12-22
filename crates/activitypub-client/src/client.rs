@@ -1,6 +1,7 @@
 //! Public reads over HTTPS, signed when a key is configured.
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
+use std::future::Future;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 
 use chrono::Utc;
@@ -379,40 +380,57 @@ pub(crate) fn validate_resolved_addrs(
     Ok(addrs)
 }
 
+type ResolveError = Box<dyn std::error::Error + Send + Sync>;
+
+fn ssrf_error(message: &'static str) -> ResolveError {
+    Box::new(std::io::Error::new(
+        std::io::ErrorKind::PermissionDenied,
+        message,
+    ))
+}
+
+/// Strip the brackets that URL hosts use to delimit IPv6 literals.
+fn unbracket_host(host: &str) -> &str {
+    host.strip_prefix('[')
+        .and_then(|inner| inner.strip_suffix(']'))
+        .unwrap_or(host)
+}
+
+/// Resolve `host` to validated public socket addresses.
+///
+/// Forbidden domains and IP literals are rejected before `lookup` is polled, and `lookup` must
+/// resolve off the async runtime so a stalled DNS server cannot block worker threads.
+async fn resolve_host<F>(host: &str, lookup: F) -> Result<Vec<SocketAddr>, ResolveError>
+where
+    F: Future<Output = std::io::Result<Vec<SocketAddr>>>,
+{
+    if is_disallowed_domain(host) {
+        return Err(ssrf_error("SSRF protection: domain is forbidden"));
+    }
+    if let Ok(ip) = unbracket_host(host).parse::<IpAddr>() {
+        if is_disallowed_ip(ip) {
+            return Err(ssrf_error("SSRF protection: IP address is forbidden"));
+        }
+    }
+    let addrs = lookup.await.map_err(|e| Box::new(e) as ResolveError)?;
+    validate_resolved_addrs(addrs).map_err(ssrf_error)
+}
+
 /// A custom DNS resolver for reqwest that blocks private, loopback, link-local, and unspecified IPs.
 #[derive(Clone, Default, Debug)]
 pub(crate) struct SafeDnsResolver;
 
 impl reqwest::dns::Resolve for SafeDnsResolver {
     fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
-        let host = name.as_str().to_string();
+        let host = unbracket_host(name.as_str()).to_string();
         Box::pin(async move {
-            if is_disallowed_domain(&host) {
-                return Err(Box::new(std::io::Error::new(
-                    std::io::ErrorKind::PermissionDenied,
-                    "SSRF protection: domain is forbidden",
-                ))
-                    as Box<dyn std::error::Error + Send + Sync>);
-            }
-            if let Ok(ip) = host.parse::<IpAddr>() {
-                if is_disallowed_ip(ip) {
-                    return Err(Box::new(std::io::Error::new(
-                        std::io::ErrorKind::PermissionDenied,
-                        "SSRF protection: IP address is forbidden",
-                    ))
-                        as Box<dyn std::error::Error + Send + Sync>);
-                }
-            }
-            let addrs: Vec<SocketAddr> = ToSocketAddrs::to_socket_addrs(&(host.as_str(), 0))
-                .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?
-                .collect();
-            let safe_addrs = validate_resolved_addrs(addrs).map_err(|err| {
-                Box::new(std::io::Error::new(
-                    std::io::ErrorKind::PermissionDenied,
-                    err,
-                )) as Box<dyn std::error::Error + Send + Sync>
-            })?;
-            let iter: reqwest::dns::Addrs = Box::new(safe_addrs.into_iter());
+            let addrs = resolve_host(&host, async {
+                tokio::net::lookup_host((host.as_str(), 0))
+                    .await
+                    .map(Iterator::collect::<Vec<SocketAddr>>)
+            })
+            .await?;
+            let iter: reqwest::dns::Addrs = Box::new(addrs.into_iter());
             Ok(iter)
         })
     }
@@ -794,6 +812,110 @@ mod tests {
         assert!(block_on(resolver.resolve("10.0.0.1".parse().unwrap())).is_err());
         assert!(block_on(resolver.resolve("169.254.169.254".parse().unwrap())).is_err());
         assert!(block_on(resolver.resolve("[::1]".parse().unwrap())).is_err());
+    }
+
+    #[tokio::test]
+    async fn dns_resolver_resolves_public_ip_literals() {
+        use reqwest::dns::Resolve;
+
+        let resolver = SafeDnsResolver;
+        let v4: Vec<SocketAddr> = resolver
+            .resolve("93.184.216.34".parse().unwrap())
+            .await
+            .unwrap()
+            .collect();
+        assert_eq!(v4, vec!["93.184.216.34:0".parse::<SocketAddr>().unwrap()]);
+
+        let v6: Vec<SocketAddr> = resolver
+            .resolve("[2606:2800:220:1:248:1893:25c8:1946]".parse().unwrap())
+            .await
+            .unwrap()
+            .collect();
+        assert_eq!(
+            v6,
+            vec![
+                "[2606:2800:220:1:248:1893:25c8:1946]:0"
+                    .parse::<SocketAddr>()
+                    .unwrap()
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn resolve_host_checks_ssrf_before_and_after_lookup() {
+        fn forbidden_lookup_must_not_run() -> impl Future<Output = std::io::Result<Vec<SocketAddr>>>
+        {
+            std::future::poll_fn(|_| panic!("lookup must not run for forbidden hosts"))
+        }
+
+        assert!(
+            resolve_host("localhost", forbidden_lookup_must_not_run())
+                .await
+                .is_err()
+        );
+        assert!(
+            resolve_host("127.0.0.1", forbidden_lookup_must_not_run())
+                .await
+                .is_err()
+        );
+        assert!(
+            resolve_host("10.0.0.1", forbidden_lookup_must_not_run())
+                .await
+                .is_err()
+        );
+        assert!(
+            resolve_host("[::1]", forbidden_lookup_must_not_run())
+                .await
+                .is_err()
+        );
+
+        let public: Vec<SocketAddr> = vec!["93.184.216.34:0".parse().unwrap()];
+        let resolved = resolve_host("example.com", async { Ok(public.clone()) }).await;
+        assert_eq!(resolved.unwrap(), public);
+
+        let mixed: Vec<SocketAddr> = vec![
+            "93.184.216.34:0".parse().unwrap(),
+            "127.0.0.1:0".parse().unwrap(),
+        ];
+        assert!(
+            resolve_host("example.com", async { Ok(mixed) })
+                .await
+                .is_err()
+        );
+
+        let empty: std::io::Result<Vec<SocketAddr>> = Ok(Vec::new());
+        assert!(resolve_host("example.com", async { empty }).await.is_err());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn resolve_host_stalled_lookup_does_not_block_runtime_and_aborts_on_timeout() {
+        let progressed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let sibling_flag = Arc::clone(&progressed);
+        let sibling = tokio::task::spawn(async move {
+            tokio::task::yield_now().await;
+            sibling_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+
+        let started = std::time::Instant::now();
+        let outcome = tokio::time::timeout(
+            std::time::Duration::from_millis(50),
+            resolve_host("stalled.example", std::future::pending()),
+        )
+        .await;
+
+        assert!(
+            outcome.is_err(),
+            "a stalled DNS lookup must be cancelled by the request timeout"
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(1),
+            "timeout should abort promptly"
+        );
+        assert!(
+            progressed.load(std::sync::atomic::Ordering::SeqCst),
+            "sibling tasks must keep running while DNS resolution is pending"
+        );
+        sibling.await.unwrap();
     }
 
     struct ChunkedBody {
