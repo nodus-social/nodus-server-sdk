@@ -3,7 +3,9 @@
 use serde_json::{Map, Value, json};
 
 use crate::Error;
-use crate::actor::{Emoji, audience, emojis, items, link, parse_emoji, string, total_items};
+use crate::actor::{
+    Emoji, audience, emojis, items, link, object_id, parse_emoji, string, total_items,
+};
 use crate::context::activity_context;
 
 /// A note attachment.
@@ -139,10 +141,10 @@ impl Note {
             summary: string(object.get("summary")).unwrap_or_default(),
             attachments: attachments(object.get("attachment")),
             emojis: emojis(tag),
-            in_reply_to: link(object.get("inReplyTo")),
-            replies: link(object.get("replies")),
+            in_reply_to: object_id(object.get("inReplyTo")),
+            replies: object_id(object.get("replies")),
             replies_count: total_items(object.get("replies")),
-            attributed_to: link(object.get("attributedTo")),
+            attributed_to: object_id(object.get("attributedTo")),
             to: audience(object.get("to")),
             cc: audience(object.get("cc")),
             mentions: mentions(tag),
@@ -264,7 +266,7 @@ fn parse_mention(item: &Value) -> Option<String> {
     if item.get("type").and_then(Value::as_str) != Some("Mention") {
         return None;
     }
-    link(item.get("href"))
+    object_id(item.get("href"))
 }
 
 fn mentions(value: Option<&Value>) -> Vec<String> {
@@ -372,6 +374,109 @@ mod tests {
             t.get("type").and_then(Value::as_str) == Some("Hashtag")
                 && t.get("name").and_then(Value::as_str) == Some("#rust")
         }));
+    }
+
+    #[test]
+    fn embedded_reply_author_and_audience_references_use_canonical_ids() {
+        let raw = json!({
+            "id": "https://a.example/notes/10",
+            "type": "Note",
+            "content": "<p>reply</p>",
+            "url": {
+                "id": "https://a.example/notes/10",
+                "url": "https://a.example/@alice/10"
+            },
+            "inReplyTo": {
+                "id": "https://b.example/notes/9",
+                "type": "Note",
+                "url": "https://b.example/@bob/9"
+            },
+            "attributedTo": {
+                "id": "https://a.example/users/alice",
+                "type": "Person",
+                "url": "https://a.example/@alice"
+            },
+            "replies": {
+                "id": "https://a.example/notes/10/replies",
+                "type": "Collection",
+                "url": "https://a.example/@alice/10/replies",
+                "totalItems": 4
+            },
+            "to": [
+                {
+                    "id": PUBLIC,
+                    "url": "https://a.example/public"
+                }
+            ],
+            "cc": {
+                "id": "https://a.example/users/alice/followers",
+                "url": "https://a.example/@alice/followers"
+            },
+            "tag": {
+                "type": "Mention",
+                "href": {
+                    "id": "https://b.example/users/bob",
+                    "url": "https://b.example/@bob"
+                }
+            }
+        });
+        let note = Note::from_json(&raw).expect("parse note");
+        assert_eq!(note.url, "https://a.example/@alice/10");
+        assert_eq!(
+            note.in_reply_to.as_deref(),
+            Some("https://b.example/notes/9")
+        );
+        assert_eq!(
+            note.attributed_to.as_deref(),
+            Some("https://a.example/users/alice")
+        );
+        assert_eq!(
+            note.replies.as_deref(),
+            Some("https://a.example/notes/10/replies")
+        );
+        assert_eq!(note.replies_count, 4);
+        assert_eq!(note.to, vec![PUBLIC.to_owned()]);
+        assert_eq!(
+            note.cc,
+            vec!["https://a.example/users/alice/followers".to_owned()]
+        );
+        assert_eq!(
+            note.mentions,
+            vec!["https://b.example/users/bob".to_owned()]
+        );
+    }
+
+    #[test]
+    fn create_with_embedded_note_uses_canonical_references() {
+        let raw = json!({
+            "id": "https://a.example/activities/create-1",
+            "type": "Create",
+            "actor": "https://a.example/users/alice",
+            "object": {
+                "id": "https://a.example/notes/11",
+                "type": "Note",
+                "content": "<p>hello</p>",
+                "url": "https://a.example/@alice/11",
+                "attributedTo": {
+                    "id": "https://a.example/users/alice",
+                    "url": "https://a.example/@alice"
+                },
+                "to": [
+                    {
+                        "id": PUBLIC,
+                        "url": "https://a.example/public"
+                    }
+                ]
+            }
+        });
+        let note = Note::from_json(&raw).expect("parse create note");
+        assert_eq!(note.id, "https://a.example/notes/11");
+        assert_eq!(note.url, "https://a.example/@alice/11");
+        assert_eq!(
+            note.attributed_to.as_deref(),
+            Some("https://a.example/users/alice")
+        );
+        assert_eq!(note.to, vec![PUBLIC.to_owned()]);
     }
 
     #[test]

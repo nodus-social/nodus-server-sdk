@@ -7,7 +7,7 @@
 use serde_json::{Value, json};
 
 use crate::Error;
-use crate::actor::{link, string, total_items};
+use crate::actor::{object_id, string, total_items};
 use crate::context::activity_context;
 
 /// A collection's header.
@@ -32,7 +32,7 @@ impl Collection {
         Ok(Self {
             id,
             total_items: total_items(Some(value)),
-            first: link(value.get("first")),
+            first: object_id(value.get("first")),
         })
     }
 
@@ -81,7 +81,7 @@ impl CollectionPage {
             .clone();
         Ok(Self {
             items,
-            next: link(value.get("next")),
+            next: object_id(value.get("next")),
             total_items: total_items(Some(value)),
         })
     }
@@ -107,5 +107,42 @@ impl CollectionPage {
                 .insert("next".to_owned(), json!(next));
         }
         value
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn collection_page_references_use_canonical_ids() {
+        let collection = Collection::from_json(&json!({
+            "id": "https://a.example/users/alice/outbox",
+            "type": "OrderedCollection",
+            "first": {
+                "id": "https://a.example/users/alice/outbox?page=1",
+                "url": "https://a.example/@alice/outbox?page=1"
+            }
+        }))
+        .expect("parse collection");
+        assert_eq!(
+            collection.first.as_deref(),
+            Some("https://a.example/users/alice/outbox?page=1")
+        );
+
+        let page = CollectionPage::from_json(&json!({
+            "id": "https://a.example/users/alice/outbox?page=1",
+            "type": "OrderedCollectionPage",
+            "orderedItems": [],
+            "next": {
+                "id": "https://a.example/users/alice/outbox?page=2",
+                "url": "https://a.example/@alice/outbox?page=2"
+            }
+        }))
+        .expect("parse page");
+        assert_eq!(
+            page.next.as_deref(),
+            Some("https://a.example/users/alice/outbox?page=2")
+        );
     }
 }

@@ -140,11 +140,11 @@ impl Actor {
             url,
             avatar,
             header,
-            followers: link(value.get("followers")),
-            following: link(value.get("following")),
-            outbox: link(value.get("outbox")),
-            inbox: link(value.get("inbox")),
-            shared_inbox: link(
+            followers: object_id(value.get("followers")),
+            following: object_id(value.get("following")),
+            outbox: object_id(value.get("outbox")),
+            inbox: object_id(value.get("inbox")),
+            shared_inbox: object_id(
                 value
                     .get("endpoints")
                     .and_then(|endpoints| endpoints.get("sharedInbox")),
@@ -286,16 +286,25 @@ pub(crate) fn string(value: Option<&Value>) -> Option<String> {
     }
 }
 
+/// The display or media URL a value names, preferring `url`, then `href`, then `id`.
 pub fn link(value: Option<&Value>) -> Option<String> {
+    reference(value, &["url", "href", "id"])
+}
+
+/// The canonical object URI a reference names, preferring `id`, then `href`, then `url`.
+///
+/// Use this for ActivityPub object references: an embedded object's HTML `url` is not
+/// its identity.
+pub fn object_id(value: Option<&Value>) -> Option<String> {
+    reference(value, &["id", "href", "url"])
+}
+
+fn reference(value: Option<&Value>, keys: &[&str]) -> Option<String> {
     let value = value?;
     match value {
         Value::String(text) => Some(text.clone()),
-        Value::Array(items) => items.first().and_then(|item| link(Some(item))),
-        Value::Object(map) => map
-            .get("url")
-            .or_else(|| map.get("href"))
-            .and_then(|inner| link(Some(inner)))
-            .or_else(|| map.get("id").and_then(Value::as_str).map(str::to_owned)),
+        Value::Array(items) => items.first().and_then(|item| reference(Some(item), keys)),
+        Value::Object(map) => keys.iter().find_map(|key| reference(map.get(*key), keys)),
         _ => None,
     }
 }
@@ -319,8 +328,11 @@ pub(crate) fn items(value: Option<&Value>) -> &[Value] {
 
 pub(crate) fn audience(value: Option<&Value>) -> Vec<String> {
     match value {
-        Some(Value::Array(items)) => items.iter().filter_map(|item| link(Some(item))).collect(),
-        Some(other) => link(Some(other)).into_iter().collect(),
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(|item| object_id(Some(item)))
+            .collect(),
+        Some(other) => object_id(Some(other)).into_iter().collect(),
         None => Vec::new(),
     }
 }
@@ -515,6 +527,105 @@ mod tests {
             "https://a.example/users/alice#main-key"
         );
         assert_eq!(Actor::from_json(&serialized).expect("round trip"), actor);
+    }
+
+    #[test]
+    fn object_id_prefers_canonical_id_and_link_prefers_display_url() {
+        let embedded = json!({
+            "id": "https://a.example/users/alice",
+            "type": "Person",
+            "url": "https://a.example/@alice",
+            "href": "https://a.example/users/alice?href"
+        });
+        assert_eq!(
+            object_id(Some(&embedded)).as_deref(),
+            Some("https://a.example/users/alice")
+        );
+        assert_eq!(
+            link(Some(&embedded)).as_deref(),
+            Some("https://a.example/@alice")
+        );
+
+        let href_only = json!({
+            "href": "https://a.example/users/alice/href",
+            "url": "https://a.example/@alice/href"
+        });
+        assert_eq!(
+            object_id(Some(&href_only)).as_deref(),
+            Some("https://a.example/users/alice/href")
+        );
+        assert_eq!(
+            link(Some(&href_only)).as_deref(),
+            Some("https://a.example/@alice/href")
+        );
+
+        let url_only = json!({ "url": "https://a.example/@alice/url" });
+        assert_eq!(
+            object_id(Some(&url_only)).as_deref(),
+            Some("https://a.example/@alice/url")
+        );
+        assert_eq!(
+            object_id(Some(&json!([embedded]))).as_deref(),
+            Some("https://a.example/users/alice")
+        );
+    }
+
+    #[test]
+    fn actor_collection_refs_prefer_canonical_id_while_profile_url_stays_display() {
+        let raw = json!({
+            "id": "https://a.example/users/alice",
+            "type": "Person",
+            "preferredUsername": "alice",
+            "url": {
+                "id": "https://a.example/users/alice",
+                "url": "https://a.example/@alice"
+            },
+            "followers": {
+                "id": "https://a.example/users/alice/followers",
+                "type": "OrderedCollection",
+                "url": "https://a.example/@alice/followers"
+            },
+            "following": {
+                "id": "https://a.example/users/alice/following",
+                "url": "https://a.example/@alice/following"
+            },
+            "outbox": {
+                "href": "https://a.example/users/alice/outbox",
+                "url": "https://a.example/@alice/outbox"
+            },
+            "inbox": {
+                "id": "https://a.example/users/alice/inbox",
+                "url": "https://a.example/@alice/inbox"
+            },
+            "endpoints": {
+                "sharedInbox": {
+                    "id": "https://a.example/inbox",
+                    "url": "https://a.example/@inbox"
+                }
+            }
+        });
+        let actor = Actor::from_json(&raw).expect("parse actor");
+        assert_eq!(actor.url, "https://a.example/@alice");
+        assert_eq!(
+            actor.followers.as_deref(),
+            Some("https://a.example/users/alice/followers")
+        );
+        assert_eq!(
+            actor.following.as_deref(),
+            Some("https://a.example/users/alice/following")
+        );
+        assert_eq!(
+            actor.outbox.as_deref(),
+            Some("https://a.example/users/alice/outbox")
+        );
+        assert_eq!(
+            actor.inbox.as_deref(),
+            Some("https://a.example/users/alice/inbox")
+        );
+        assert_eq!(
+            actor.shared_inbox.as_deref(),
+            Some("https://a.example/inbox")
+        );
     }
 
     #[test]

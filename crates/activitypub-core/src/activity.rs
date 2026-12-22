@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::Error;
-use crate::actor::{audience, link, string};
+use crate::actor::{audience, object_id, string};
 use crate::context::activity_context;
 
 /// The activity verbs this crate can represent.
@@ -291,7 +291,7 @@ impl Activity {
             .ok_or_else(|| Error::Object("activity has no type".into()))?;
         let kind = ActivityKind::parse(&raw)
             .ok_or_else(|| Error::Object(format!("unsupported activity type: {raw}")))?;
-        let actor = link(value.get("actor"))
+        let actor = object_id(value.get("actor"))
             .ok_or_else(|| Error::Object("activity has no actor".into()))?;
         let object_value = value
             .get("object")
@@ -678,6 +678,71 @@ mod tests {
         let parsed = Activity::from_json(&undo_with_object_actor).expect("undo with object actor");
         assert_eq!(parsed.actor, "https://a.example/users/a");
         assert!(matches!(parsed.object, ActivityObject::Activity(_)));
+    }
+
+    #[test]
+    fn embedded_actor_and_audience_objects_use_canonical_ids_not_html_urls() {
+        let raw = json!({
+            "id": "https://a.example/activities/1",
+            "type": "Create",
+            "actor": {
+                "id": "https://a.example/users/alice",
+                "type": "Person",
+                "url": "https://a.example/@alice"
+            },
+            "object": "https://a.example/notes/1",
+            "to": [
+                {
+                    "id": PUBLIC,
+                    "url": "https://a.example/public"
+                },
+                {
+                    "type": "Link",
+                    "href": "https://a.example/users/bob",
+                    "url": "https://a.example/@bob"
+                }
+            ],
+            "cc": {
+                "id": "https://a.example/users/alice/followers",
+                "type": "OrderedCollection",
+                "url": "https://a.example/@alice/followers"
+            }
+        });
+        let activity = Activity::from_json(&raw).expect("parse activity");
+        assert_eq!(activity.actor, "https://a.example/users/alice");
+        assert_eq!(
+            activity.to,
+            vec![PUBLIC.to_owned(), "https://a.example/users/bob".to_owned()]
+        );
+        assert_eq!(
+            activity.cc,
+            vec!["https://a.example/users/alice/followers".to_owned()]
+        );
+
+        let accept = json!({
+            "type": "Accept",
+            "actor": {
+                "id": "https://b.example/users/b",
+                "url": "https://b.example/@b"
+            },
+            "object": {
+                "type": "Follow",
+                "actor": {
+                    "id": "https://a.example/users/alice",
+                    "url": "https://a.example/@alice"
+                },
+                "object": {
+                    "id": "https://b.example/users/b",
+                    "url": "https://b.example/@b"
+                }
+            }
+        });
+        let parsed = Activity::from_json(&accept).expect("parse accept");
+        assert_eq!(parsed.actor, "https://b.example/users/b");
+        let ActivityObject::Activity(follow) = parsed.object else {
+            panic!("embedded Follow must parse as an activity");
+        };
+        assert_eq!(follow.actor, "https://a.example/users/alice");
     }
 
     #[test]
