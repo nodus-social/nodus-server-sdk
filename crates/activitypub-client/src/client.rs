@@ -30,13 +30,14 @@ impl Default for ActivityPub {
 
 /// The `reqwest` client builder every default `ActivityPub` client is built from.
 ///
-/// The timeout, the redirect policy, and [`SafeDnsResolver`] are installed here so no constructor
-/// can produce a client that silently lacks them.
+/// The timeout, the disabled automatic redirects, and [`SafeDnsResolver`] are installed here so
+/// no constructor can produce a client that silently lacks them. Redirects are followed by
+/// [`ActivityPub::get`] instead, which re-validates and re-signs every hop.
 fn hardened_client_builder() -> reqwest::ClientBuilder {
     reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(15))
         .user_agent("nodus-activitypub/0.1")
-        .redirect(safe_redirect_policy())
+        .redirect(reqwest::redirect::Policy::none())
         .dns_resolver(Arc::new(SafeDnsResolver))
 }
 
@@ -73,8 +74,10 @@ impl ActivityPub {
 
     /// Construct an ActivityPub client using an existing `reqwest::Client`.
     ///
-    /// The client is used as-is: unlike [`ActivityPub::new`], the SSRF resolver, the redirect
-    /// policy, and the timeout are not applied. Prefer [`ActivityPub::new`] or
+    /// The client is used as-is: unlike [`ActivityPub::new`], the SSRF resolver, the disabled
+    /// automatic redirects, and the timeout are not applied. A client that follows redirects on
+    /// its own replays the first hop's `Host` and `Signature` to the redirect target, so build it
+    /// with `reqwest::redirect::Policy::none()`. Prefer [`ActivityPub::new`] or
     /// [`ActivityPub::try_new`].
     #[must_use]
     pub fn from_client(client: reqwest::Client) -> Self {
@@ -91,31 +94,49 @@ impl ActivityPub {
         self
     }
 
+    /// Read `url` as JSON, following redirects one validated, freshly signed hop at a time.
+    ///
+    /// A signature covers the hop's own `Host` and `(request-target)`, so a redirect target has to
+    /// be signed for the target, never replayed from the hop before it.
     async fn get(&self, url: &str) -> Result<Value, Error> {
         check(url)?;
-        let parsed = Url::parse(url).map_err(|_| Error::Url(url.to_owned()))?;
+        let mut current = Url::parse(url).map_err(|_| Error::Url(url.to_owned()))?;
+        let mut hops = 0;
+        loop {
+            let response = self.send_get(&current).await?;
+            let status = response.status();
+            let Some(next) = redirect_target(&current, status, response.headers())? else {
+                if !status.is_success() {
+                    return Err(Error::Status {
+                        status: status.as_u16(),
+                        url: current.to_string(),
+                    });
+                }
+                return read_json_limited(response, MAX_RESPONSE_BYTES).await;
+            };
+            validate_redirect(&next, hops)
+                .map_err(|reason| Error::Transport(format!("{reason}: {next}")))?;
+            hops += 1;
+            current = next;
+        }
+    }
+
+    /// Send one GET for `url`, signed for `url` when a signer is configured.
+    async fn send_get(&self, url: &Url) -> Result<reqwest::Response, Error> {
         let mut request = self
             .client
-            .get(parsed.clone())
+            .get(url.clone())
             .header("accept", "application/activity+json, application/ld+json");
         if let Some(signer) = &self.signer {
             let headers = signer
-                .sign("GET", &parsed, None, Utc::now())
+                .sign("GET", url, None, Utc::now())
                 .map_err(|error| Error::Transport(format!("request signing failed: {error}")))?;
             request = headers.apply(request);
         }
-        let response = request
+        request
             .send()
             .await
-            .map_err(|error| Error::Transport(error.to_string()))?;
-        let status = response.status();
-        if !status.is_success() {
-            return Err(Error::Status {
-                status: status.as_u16(),
-                url: url.to_owned(),
-            });
-        }
-        read_json_limited(response, MAX_RESPONSE_BYTES).await
+            .map_err(|error| Error::Transport(error.to_string()))
     }
 
     /// Resolve `user@host` to its actor URL.
@@ -463,6 +484,41 @@ pub fn check(url: &str) -> Result<(), Error> {
     }
 }
 
+/// The URL a redirect response points at, or `None` when `status` is not a redirect status.
+///
+/// `Location` is resolved against `current`, so a relative target stays on the current origin. A
+/// redirect that carries no usable `Location` yields `None`, and the caller reports the status
+/// itself as the failure.
+fn redirect_target(
+    current: &Url,
+    status: reqwest::StatusCode,
+    headers: &reqwest::header::HeaderMap,
+) -> Result<Option<Url>, Error> {
+    if !matches!(
+        status,
+        reqwest::StatusCode::MOVED_PERMANENTLY
+            | reqwest::StatusCode::FOUND
+            | reqwest::StatusCode::SEE_OTHER
+            | reqwest::StatusCode::TEMPORARY_REDIRECT
+            | reqwest::StatusCode::PERMANENT_REDIRECT
+    ) {
+        return Ok(None);
+    }
+    let Some(location) = headers.get(reqwest::header::LOCATION) else {
+        return Ok(None);
+    };
+    let location = location.to_str().map_err(|_| {
+        Error::Transport(format!(
+            "redirect Location from {current} is not valid text"
+        ))
+    })?;
+    current.join(location).map(Some).map_err(|_| {
+        Error::Transport(format!(
+            "redirect Location {location:?} from {current} is not a URL"
+        ))
+    })
+}
+
 /// Validate a redirect URL and hop count.
 pub(crate) fn validate_redirect(url: &Url, previous_count: usize) -> Result<(), &'static str> {
     if previous_count >= 10 {
@@ -476,16 +532,6 @@ pub(crate) fn validate_redirect(url: &Url, previous_count: usize) -> Result<(), 
         Some(_) => Err("redirect to private or local destination is forbidden"),
         None => Err("redirect URL missing host"),
     }
-}
-
-/// A reqwest redirect policy that enforces HTTPS and forbids internal/private destinations.
-pub(crate) fn safe_redirect_policy() -> reqwest::redirect::Policy {
-    reqwest::redirect::Policy::custom(|attempt| {
-        match validate_redirect(attempt.url(), attempt.previous().len()) {
-            Ok(()) => attempt.follow(),
-            Err(err) => attempt.error(err),
-        }
-    })
 }
 
 /// Validate resolved socket addresses from DNS lookup.
@@ -604,12 +650,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn try_new_builds_client_with_redirect_policy_and_timeout() {
+    fn try_new_builds_client_with_manual_redirects_and_timeout() {
         let client = ActivityPub::try_new().expect("hardened client must build");
         let debug = format!("{client:?}");
         assert!(
-            debug.contains("Policy(Custom)"),
-            "expected the SSRF redirect policy on the built client, got: {debug}"
+            debug.contains("Policy(None)"),
+            "expected the hardened client to leave redirects to the signed redirect loop, got: {debug}"
         );
         assert!(
             debug.contains("15s"),
@@ -1123,6 +1169,96 @@ mod tests {
             }
             other => panic!("expected Error::Handle, got {other:?}"),
         }
+    }
+
+    fn location_headers(location: &[u8]) -> reqwest::header::HeaderMap {
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(
+            reqwest::header::LOCATION,
+            reqwest::header::HeaderValue::from_bytes(location).expect("location header"),
+        );
+        headers
+    }
+
+    #[test]
+    fn redirect_target_resolves_relative_and_absolute_locations() {
+        let current = Url::parse("https://a.example/@alice").expect("url");
+        let relative = redirect_target(
+            &current,
+            reqwest::StatusCode::FOUND,
+            &location_headers(b"/users/alice"),
+        )
+        .expect("relative Location must parse")
+        .expect("a 302 with Location is a redirect");
+        assert_eq!(relative.as_str(), "https://a.example/users/alice");
+
+        let absolute = redirect_target(
+            &current,
+            reqwest::StatusCode::MOVED_PERMANENTLY,
+            &location_headers(b"https://b.example/users/alice"),
+        )
+        .expect("absolute Location must parse")
+        .expect("a 301 with Location is a redirect");
+        assert_eq!(absolute.as_str(), "https://b.example/users/alice");
+
+        for status in [
+            reqwest::StatusCode::SEE_OTHER,
+            reqwest::StatusCode::TEMPORARY_REDIRECT,
+            reqwest::StatusCode::PERMANENT_REDIRECT,
+        ] {
+            let next = redirect_target(&current, status, &location_headers(b"/next"))
+                .expect("Location must parse");
+            assert!(next.is_some(), "{status} must be followed");
+        }
+    }
+
+    #[test]
+    fn redirect_target_ignores_non_redirects_and_missing_locations() {
+        let current = Url::parse("https://a.example/@alice").expect("url");
+        let ok = redirect_target(
+            &current,
+            reqwest::StatusCode::OK,
+            &location_headers(b"/next"),
+        )
+        .expect("a 200 is not an error");
+        assert!(
+            ok.is_none(),
+            "a 200 is not a redirect even when it carries Location"
+        );
+
+        let missing = redirect_target(
+            &current,
+            reqwest::StatusCode::FOUND,
+            &reqwest::header::HeaderMap::new(),
+        )
+        .expect("a missing Location is not an error here");
+        assert!(
+            missing.is_none(),
+            "a redirect without Location is reported as a status failure"
+        );
+    }
+
+    #[test]
+    fn redirect_target_rejects_unusable_locations() {
+        let current = Url::parse("https://a.example/@alice").expect("url");
+        let malformed = redirect_target(
+            &current,
+            reqwest::StatusCode::FOUND,
+            &location_headers(b"http://[not-a-host"),
+        )
+        .expect_err("a malformed Location must not be followed");
+        assert!(
+            matches!(malformed, Error::Transport(_)),
+            "got {malformed:?}"
+        );
+
+        let non_text = redirect_target(
+            &current,
+            reqwest::StatusCode::FOUND,
+            &location_headers(&[0xff]),
+        )
+        .expect_err("a non-text Location must not be followed");
+        assert!(matches!(non_text, Error::Transport(_)), "got {non_text:?}");
     }
 
     #[test]

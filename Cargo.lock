@@ -705,6 +705,7 @@ dependencies = [
 name = "nodus-activitypub-client"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "bytes",
  "chrono",
  "http",
@@ -712,8 +713,10 @@ dependencies = [
  "nodus-activitypub-core",
  "nodus-federation",
  "reqwest",
+ "rustls",
  "serde_json",
  "tokio",
+ "tokio-rustls",
  "url",
  "urlencoding",
 ]
