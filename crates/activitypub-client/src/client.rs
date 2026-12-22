@@ -99,6 +99,15 @@ impl ActivityPub {
     /// A signature covers the hop's own `Host` and `(request-target)`, so a redirect target has to
     /// be signed for the target, never replayed from the hop before it.
     async fn get(&self, url: &str) -> Result<Value, Error> {
+        Ok(self.get_with_final(url).await?.0)
+    }
+
+    /// Like [`Self::get`], and also returns the URL the document was finally served from.
+    ///
+    /// Callers that bind a document's identity to its address (an actor's `id`) must compare
+    /// against the final hop's URL: a validated redirect chain is part of fetching the address,
+    /// and the document is what the last hop answered with.
+    async fn get_with_final(&self, url: &str) -> Result<(Value, Url), Error> {
         check(url)?;
         let mut current = Url::parse(url).map_err(|_| Error::Url(url.to_owned()))?;
         let mut hops = 0;
@@ -112,7 +121,8 @@ impl ActivityPub {
                         url: current.to_string(),
                     });
                 }
-                return read_json_limited(response, MAX_RESPONSE_BYTES).await;
+                let value = read_json_limited(response, MAX_RESPONSE_BYTES).await?;
+                return Ok((value, current));
             };
             validate_redirect(&next, hops)
                 .map_err(|reason| Error::Transport(format!("{reason}: {next}")))?;
@@ -180,15 +190,18 @@ impl ActivityPub {
 
     /// Read an actor by actor URL.
     ///
-    /// The actor document's `id` must equal `url`: a document served at another URL, or reached
-    /// through a redirect to another origin, is rejected so its key and identity cannot be
-    /// attributed to the requested actor.
+    /// The actor document's `id` must equal the URL it was finally served from (after validated,
+    /// freshly signed redirects): a document whose id names another actor is rejected, so its
+    /// key and identity cannot be attributed to the requested actor. A redirect chain that ends
+    /// at the canonical actor URL (`/@alice` to `/users/alice`) still binds, because the final
+    /// hop is where the document was fetched from.
     ///
     /// # Errors
-    /// Propagates transport and object errors; [`Error::Object`] when the actor id and `url`
-    /// disagree.
+    /// Propagates transport and object errors; [`Error::Object`] when the actor id and the final
+    /// fetched URL disagree.
     pub async fn actor_url(&self, url: &str) -> Result<Actor, Error> {
-        bind_actor_id(url, Actor::from_json(&self.get(url).await?)?)
+        let (value, fetched) = self.get_with_final(url).await?;
+        bind_actor_id(fetched.as_str(), Actor::from_json(&value)?)
     }
 
     /// Read a collection header.
