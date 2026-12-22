@@ -65,7 +65,15 @@ pub struct Actor {
     /// Key id for the actor's RSA public key (`publicKey.id`).
     pub public_key_id: Option<String>,
     /// PEM-encoded RSA public key (`publicKey.publicKeyPem`).
+    ///
+    /// When `publicKeyPem` is absent, a key given as a string or as an object carrying only
+    /// `href` is kept here, so the reference the server published is not lost.
     pub public_key_pem: Option<String>,
+    /// Actor id the key belongs to (`publicKey.owner`).
+    ///
+    /// Preserved rather than assumed equal to [`Actor::id`]: a consumer must be able to
+    /// compare the two and reject a key whose owner is another actor.
+    pub public_key_owner: Option<String>,
     /// RFC 3339 account creation time.
     pub published: Option<String>,
     /// Whether the account opts into discovery.
@@ -114,6 +122,15 @@ impl Actor {
         let url = link(value.get("url")).unwrap_or_else(|| id.clone());
         let avatar = value.get("icon").and_then(|value| link(Some(value)));
         let header = value.get("image").and_then(|value| link(Some(value)));
+        // `publicKey` is one key on most servers and an array while keys rotate. The entry this
+        // actor signs with is the first that publishes a PEM, else the first that carries any
+        // key material.
+        let keys = public_keys(value.get("publicKey"));
+        let key = keys
+            .iter()
+            .find(|key| published_pem(key).is_some())
+            .or_else(|| keys.iter().find(|key| public_key_pem(key).is_some()))
+            .or_else(|| keys.first());
         Ok(Self {
             id,
             kind: string(value.get("type")).unwrap_or_else(|| "Person".to_owned()),
@@ -132,21 +149,9 @@ impl Actor {
                     .get("endpoints")
                     .and_then(|endpoints| endpoints.get("sharedInbox")),
             ),
-            public_key_id: value
-                .get("publicKey")
-                .and_then(|key| key.get("id"))
-                .and_then(Value::as_str)
-                .map(str::to_owned),
-            public_key_pem: value
-                .get("publicKey")
-                .and_then(|key| string(Some(key)))
-                .or_else(|| {
-                    value
-                        .get("publicKey")
-                        .and_then(|key| key.get("publicKeyPem"))
-                        .and_then(Value::as_str)
-                        .map(str::to_owned)
-                }),
+            public_key_id: key.and_then(|key| string(key.get("id"))),
+            public_key_pem: key.and_then(public_key_pem),
+            public_key_owner: key.and_then(|key| string(key.get("owner"))),
             published: string(value.get("published")),
             discoverable: value
                 .get("discoverable")
@@ -221,11 +226,12 @@ impl Actor {
                 .public_key_id
                 .clone()
                 .unwrap_or_else(|| format!("{}#main-key", self.id));
+            let owner = self.public_key_owner.as_deref().unwrap_or(&self.id);
             map.insert(
                 "publicKey".to_owned(),
                 json!({
                     "id": key_id,
-                    "owner": self.id,
+                    "owner": owner,
                     "publicKeyPem": pem,
                 }),
             );
@@ -244,6 +250,32 @@ impl Actor {
     pub fn acct(&self, host: &str) -> String {
         format!("{}@{host}", self.username)
     }
+}
+
+/// The `publicKey` entries of an actor document, in document order.
+///
+/// A single key may be published as an object or as a bare string; rotation publishes an array.
+fn public_keys(value: Option<&Value>) -> &[Value] {
+    match value {
+        Some(key @ (Value::String(_) | Value::Object(_))) => std::slice::from_ref(key),
+        Some(Value::Array(keys)) => keys.as_slice(),
+        _ => &[],
+    }
+}
+
+/// The PEM one `publicKey` entry publishes, when it publishes one.
+fn published_pem(key: &Value) -> Option<&str> {
+    key.get("publicKeyPem").and_then(Value::as_str)
+}
+
+/// The key material of one `publicKey` entry.
+///
+/// `publicKeyPem` is read first: a server that publishes both a key URL (`href`) and the PEM
+/// must not have the PEM shadowed by the URL.
+fn public_key_pem(key: &Value) -> Option<String> {
+    published_pem(key)
+        .map(str::to_owned)
+        .or_else(|| string(Some(key)))
 }
 
 pub(crate) fn string(value: Option<&Value>) -> Option<String> {
@@ -353,6 +385,136 @@ mod tests {
             actor.to_json()["publicKey"]["id"],
             "https://a.example/users/alice#main-key"
         );
+    }
+
+    const TEST_KEY: &str = "-----BEGIN PUBLIC KEY-----\nTEST\n-----END PUBLIC KEY-----";
+
+    #[test]
+    fn public_key_owner_is_preserved_even_when_it_is_not_the_actor_id() {
+        let raw = json!({
+            "id": "https://a.example/users/alice",
+            "type": "Person",
+            "preferredUsername": "alice",
+            "publicKey": {
+                "id": "https://a.example/users/alice#main-key",
+                "owner": "https://b.example/users/mallory",
+                "publicKeyPem": TEST_KEY
+            }
+        });
+        let actor = Actor::from_json(&raw).expect("parse actor");
+        assert_eq!(
+            actor.public_key_owner.as_deref(),
+            Some("https://b.example/users/mallory"),
+            "a mismatched owner must be visible to consumers instead of being rewritten"
+        );
+        let serialized = actor.to_json();
+        assert_eq!(
+            serialized["publicKey"]["owner"],
+            "https://b.example/users/mallory"
+        );
+        assert_eq!(Actor::from_json(&serialized).expect("round trip"), actor);
+    }
+
+    #[test]
+    fn public_key_pem_wins_over_href() {
+        let raw = json!({
+            "id": "https://a.example/users/alice",
+            "type": "Person",
+            "publicKey": {
+                "id": "https://a.example/users/alice#main-key",
+                "owner": "https://a.example/users/alice",
+                "href": "https://a.example/users/alice#main-key",
+                "publicKeyPem": TEST_KEY
+            }
+        });
+        let actor = Actor::from_json(&raw).expect("parse actor");
+        assert_eq!(actor.public_key_pem.as_deref(), Some(TEST_KEY));
+        assert_eq!(
+            actor.public_key_id.as_deref(),
+            Some("https://a.example/users/alice#main-key")
+        );
+        assert_eq!(
+            actor.public_key_owner.as_deref(),
+            Some("https://a.example/users/alice")
+        );
+    }
+
+    #[test]
+    fn public_key_href_is_kept_when_no_pem_is_published() {
+        let raw = json!({
+            "id": "https://a.example/users/alice",
+            "type": "Person",
+            "publicKey": {
+                "id": "https://a.example/users/alice#main-key",
+                "owner": "https://a.example/users/alice",
+                "href": "https://a.example/keys/alice.pem"
+            }
+        });
+        let actor = Actor::from_json(&raw).expect("parse actor");
+        assert_eq!(
+            actor.public_key_pem.as_deref(),
+            Some("https://a.example/keys/alice.pem")
+        );
+        assert_eq!(
+            actor.public_key_owner.as_deref(),
+            Some("https://a.example/users/alice")
+        );
+        assert_eq!(
+            Actor::from_json(&actor.to_json()).expect("round trip"),
+            actor
+        );
+    }
+
+    #[test]
+    fn public_key_string_form_is_kept() {
+        let raw = json!({
+            "id": "https://a.example/users/alice",
+            "type": "Person",
+            "publicKey": "https://a.example/users/alice#main-key"
+        });
+        let actor = Actor::from_json(&raw).expect("parse actor");
+        assert_eq!(
+            actor.public_key_pem.as_deref(),
+            Some("https://a.example/users/alice#main-key")
+        );
+        assert_eq!(actor.public_key_id, None);
+        assert_eq!(actor.public_key_owner, None);
+    }
+
+    #[test]
+    fn public_key_array_picks_the_first_entry_publishing_a_pem() {
+        let raw = json!({
+            "id": "https://a.example/users/alice",
+            "type": "Person",
+            "publicKey": [
+                {
+                    "id": "https://a.example/users/alice#old-key",
+                    "owner": "https://a.example/users/alice",
+                    "href": "https://a.example/keys/alice-old.pem"
+                },
+                {
+                    "id": "https://a.example/users/alice#main-key",
+                    "owner": "https://a.example/users/alice",
+                    "publicKeyPem": TEST_KEY
+                }
+            ]
+        });
+        let actor = Actor::from_json(&raw).expect("parse actor");
+        assert_eq!(actor.public_key_pem.as_deref(), Some(TEST_KEY));
+        assert_eq!(
+            actor.public_key_id.as_deref(),
+            Some("https://a.example/users/alice#main-key")
+        );
+        assert_eq!(
+            actor.public_key_owner.as_deref(),
+            Some("https://a.example/users/alice")
+        );
+        let serialized = actor.to_json();
+        assert_eq!(
+            serialized["publicKey"]["id"],
+            "https://a.example/users/alice#main-key"
+        );
+        assert_eq!(Actor::from_json(&serialized).expect("round trip"), actor);
     }
 
     #[test]

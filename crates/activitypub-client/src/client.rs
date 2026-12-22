@@ -120,9 +120,15 @@ impl ActivityPub {
 
     /// Resolve `user@host` to its actor URL.
     ///
+    /// The returned URL is bound to the queried handle: the WebFinger document must name that
+    /// account in `subject`, and its ActivityPub `self` link must be a public HTTPS URL on the
+    /// queried origin. A server answering for `alice@evil.example` therefore cannot point at
+    /// another instance's actor.
+    ///
     /// # Errors
     /// [`Error::Handle`] for a malformed handle, [`Error::NoActor`] when WebFinger has no
-    /// ActivityPub link.
+    /// ActivityPub link, [`Error::Url`] when that link is not a public HTTPS URL, and
+    /// [`Error::Object`] when the document is not bound to the queried account and origin.
     pub async fn webfinger(&self, acct: &str) -> Result<String, Error> {
         let handle = acct.strip_prefix('@').unwrap_or(acct);
         let (user, host) = handle
@@ -136,28 +142,16 @@ impl ActivityPub {
             urlencoding::encode(&resource)
         );
         let value = self.get(&url).await?;
-        value
-            .get("links")
-            .and_then(Value::as_array)
-            .and_then(|links| {
-                links.iter().find(|link| {
-                    link.get("rel").and_then(Value::as_str) == Some("self")
-                        && link
-                            .get("type")
-                            .and_then(Value::as_str)
-                            .is_some_and(|kind| kind.contains("activity"))
-                })
-            })
-            .and_then(|link| link.get("href"))
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-            .ok_or_else(|| Error::NoActor(acct.to_owned()))
+        webfinger_actor_url(acct, &resource, host, &value)
     }
 
     /// Read an actor by handle.
     ///
+    /// The handle, the WebFinger document, and the actor document are all bound together: see
+    /// [`ActivityPub::webfinger`] and [`ActivityPub::actor_url`].
+    ///
     /// # Errors
-    /// Propagates WebFinger and transport errors.
+    /// Propagates WebFinger, transport, and object errors.
     pub async fn actor(&self, acct: &str) -> Result<Actor, Error> {
         let url = self.webfinger(acct).await?;
         self.actor_url(&url).await
@@ -165,10 +159,15 @@ impl ActivityPub {
 
     /// Read an actor by actor URL.
     ///
+    /// The actor document's `id` must equal `url`: a document served at another URL, or reached
+    /// through a redirect to another origin, is rejected so its key and identity cannot be
+    /// attributed to the requested actor.
+    ///
     /// # Errors
-    /// Propagates transport and object errors.
+    /// Propagates transport and object errors; [`Error::Object`] when the actor id and `url`
+    /// disagree.
     pub async fn actor_url(&self, url: &str) -> Result<Actor, Error> {
-        Actor::from_json(&self.get(url).await?)
+        bind_actor_id(url, Actor::from_json(&self.get(url).await?)?)
     }
 
     /// Read a collection header.
@@ -238,6 +237,100 @@ impl ActivityPub {
             .ok_or_else(|| Error::Object("note has no replies collection".to_owned()))?;
         self.first_page(url).await
     }
+}
+
+/// The actor URL a WebFinger document names for a validated handle.
+///
+/// A WebFinger server speaks only for its own accounts on its own origin, so the document must
+/// name the queried account in `subject` and its ActivityPub `self` link must be a public HTTPS
+/// URL on the queried origin. Anything else lets a server answering for `alice@evil.example`
+/// hand out another instance's actor.
+fn webfinger_actor_url(
+    acct: &str,
+    resource: &str,
+    host: &str,
+    document: &Value,
+) -> Result<String, Error> {
+    let subject = document
+        .get("subject")
+        .and_then(Value::as_str)
+        .ok_or_else(|| Error::Object(format!("webfinger for {acct} names no subject")))?;
+    if !subject.eq_ignore_ascii_case(resource) && !is_same_origin(subject, host) {
+        return Err(Error::Object(format!(
+            "webfinger for {acct} is subject {subject}"
+        )));
+    }
+    let href = document
+        .get("links")
+        .and_then(Value::as_array)
+        .and_then(|links| {
+            links.iter().find(|link| {
+                link.get("rel").and_then(Value::as_str) == Some("self")
+                    && link
+                        .get("type")
+                        .and_then(Value::as_str)
+                        .is_some_and(is_activitypub_media_type)
+            })
+        })
+        .and_then(|link| link.get("href"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| Error::NoActor(acct.to_owned()))?;
+    check(href)?;
+    if !is_same_origin(href, host) {
+        return Err(Error::Object(format!(
+            "webfinger for {acct} names {href}, which is not on {host}"
+        )));
+    }
+    Ok(href.to_owned())
+}
+
+/// Whether a WebFinger `self` link type carries an ActivityPub actor document.
+///
+/// Only `application/activity+json` and `application/ld+json` with the ActivityStreams profile
+/// qualify; another type, including plain `application/ld+json`, does not name an actor.
+fn is_activitypub_media_type(kind: &str) -> bool {
+    let mut parameters = kind.split(';');
+    let media_type = parameters.next().unwrap_or_default().trim();
+    if media_type.eq_ignore_ascii_case("application/activity+json") {
+        return true;
+    }
+    media_type.eq_ignore_ascii_case("application/ld+json")
+        && parameters.any(|parameter| {
+            parameter.split_once('=').is_some_and(|(name, value)| {
+                name.trim().eq_ignore_ascii_case("profile")
+                    && value
+                        .trim()
+                        .trim_matches('"')
+                        .split_whitespace()
+                        .any(|profile| {
+                            profile
+                                .trim_end_matches('/')
+                                .eq_ignore_ascii_case("https://www.w3.org/ns/activitystreams")
+                        })
+            })
+        })
+}
+
+/// Whether `url` is served by the origin of a validated WebFinger `host`.
+///
+/// Scheme, host, and port are compared, so an explicit `:443` is the same origin while another
+/// host, a subdomain, or another port is not.
+fn is_same_origin(url: &str, host: &str) -> bool {
+    let Ok(parsed) = Url::parse(url) else {
+        return false;
+    };
+    Url::parse(&format!("https://{host}/")).is_ok_and(|origin| parsed.origin() == origin.origin())
+}
+
+/// Require the actor document's id to equal the URL it was fetched from.
+fn bind_actor_id(url: &str, actor: Actor) -> Result<Actor, Error> {
+    if actor.id != url {
+        return Err(Error::Object(format!(
+            "actor id {} does not match requested URL {url}",
+            actor.id
+        )));
+    }
+    Ok(actor)
 }
 
 /// Validate that a host string in a WebFinger handle is a valid, publicly routable domain or IP.
@@ -772,6 +865,226 @@ mod tests {
                 "expected valid host to pass: {host}"
             );
         }
+    }
+
+    fn jrd(subject: &str, kind: &str, href: &str) -> Value {
+        serde_json::json!({
+            "subject": subject,
+            "links": [
+                {
+                    "rel": "http://webfinger.net/rel/profile-page",
+                    "type": "text/html",
+                    "href": "https://example.test/@alice"
+                },
+                { "rel": "self", "type": kind, "href": href }
+            ]
+        })
+    }
+
+    #[test]
+    fn webfinger_binds_the_self_link_to_the_queried_handle() {
+        let document = jrd(
+            "acct:alice@example.test",
+            "application/activity+json",
+            "https://example.test/users/alice",
+        );
+        let href = webfinger_actor_url(
+            "alice@example.test",
+            "acct:alice@example.test",
+            "example.test",
+            &document,
+        )
+        .expect("a document naming its own origin's actor must resolve");
+        assert_eq!(href, "https://example.test/users/alice");
+    }
+
+    #[test]
+    fn webfinger_rejects_a_self_link_on_another_origin() {
+        // A WebFinger server for evil.test answering with victim.test's actor would let the
+        // handle `alice@evil.test` be attributed to the victim's identity and key.
+        let document = jrd(
+            "acct:alice@evil.test",
+            "application/activity+json",
+            "https://victim.test/users/alice",
+        );
+        let err = webfinger_actor_url(
+            "alice@evil.test",
+            "acct:alice@evil.test",
+            "evil.test",
+            &document,
+        )
+        .expect_err("cross-origin self link must be rejected");
+        assert!(
+            matches!(&err, Error::Object(message) if message.contains("is not on evil.test")),
+            "expected an origin binding error, got: {err:?}"
+        );
+
+        for spoofed in [
+            "https://social.evil.test/users/alice",
+            "https://evil.test:8443/users/alice",
+            "http://evil.test/users/alice",
+            "https://127.0.0.1/users/alice",
+        ] {
+            let document = jrd("acct:alice@evil.test", "application/activity+json", spoofed);
+            assert!(
+                webfinger_actor_url(
+                    "alice@evil.test",
+                    "acct:alice@evil.test",
+                    "evil.test",
+                    &document
+                )
+                .is_err(),
+                "expected {spoofed} to be rejected for host evil.test"
+            );
+        }
+    }
+
+    #[test]
+    fn webfinger_rejects_a_subject_naming_another_account() {
+        let document = jrd(
+            "acct:alice@victim.test",
+            "application/activity+json",
+            "https://evil.test/users/alice",
+        );
+        let err = webfinger_actor_url(
+            "alice@evil.test",
+            "acct:alice@evil.test",
+            "evil.test",
+            &document,
+        )
+        .expect_err("a foreign subject must be rejected");
+        assert!(
+            matches!(&err, Error::Object(message) if message.contains("is subject acct:alice@victim.test")),
+            "expected a subject binding error, got: {err:?}"
+        );
+
+        let missing = serde_json::json!({
+            "links": [{
+                "rel": "self",
+                "type": "application/activity+json",
+                "href": "https://evil.test/users/alice"
+            }]
+        });
+        let err = webfinger_actor_url(
+            "alice@evil.test",
+            "acct:alice@evil.test",
+            "evil.test",
+            &missing,
+        )
+        .expect_err("a document without a subject must be rejected");
+        assert!(
+            matches!(&err, Error::Object(message) if message.contains("names no subject")),
+            "expected a missing subject error, got: {err:?}"
+        );
+    }
+
+    #[test]
+    fn webfinger_accepts_bound_subjects_and_activitypub_media_types() {
+        // Account-name case and an actor-URL subject on the queried origin are both bound.
+        for subject in [
+            "ACCT:Alice@Example.Test",
+            "https://example.test/users/alice",
+        ] {
+            let document = jrd(
+                subject,
+                "application/activity+json",
+                "https://example.test/users/alice",
+            );
+            assert_eq!(
+                webfinger_actor_url(
+                    "alice@example.test",
+                    "acct:alice@example.test",
+                    "example.test",
+                    &document
+                )
+                .expect("bound subject must resolve"),
+                "https://example.test/users/alice"
+            );
+        }
+
+        // The ld+json ActivityStreams profile is the other form an actor self link takes.
+        for kind in [
+            "application/activity+json",
+            "application/activity+json; charset=utf-8",
+            "application/ld+json; profile=\"https://www.w3.org/ns/activitystreams\"",
+            "application/ld+json; profile=\"https://www.w3.org/ns/activitystreams https://w3id.org/security/v1\"",
+        ] {
+            let document = jrd(
+                "acct:alice@example.test",
+                kind,
+                "https://example.test/users/alice",
+            );
+            assert_eq!(
+                webfinger_actor_url(
+                    "alice@example.test",
+                    "acct:alice@example.test",
+                    "example.test",
+                    &document
+                )
+                .unwrap_or_else(|error| panic!("{kind} must name an actor: {error}")),
+                "https://example.test/users/alice"
+            );
+        }
+    }
+
+    #[test]
+    fn webfinger_only_follows_activitypub_self_links() {
+        // The previous `contains("activity")` test accepted any type with the word in it and
+        // rejected nothing that merely resembled one.
+        for kind in [
+            "text/html",
+            "application/json",
+            "application/ld+json",
+            "application/x-activity-stream",
+            "application/ld+json; profile=\"https://example.test/profile\"",
+        ] {
+            assert!(
+                !is_activitypub_media_type(kind),
+                "{kind} must not be followed as an actor document"
+            );
+            let document = jrd(
+                "acct:alice@example.test",
+                kind,
+                "https://example.test/users/alice",
+            );
+            let err = webfinger_actor_url(
+                "alice@example.test",
+                "acct:alice@example.test",
+                "example.test",
+                &document,
+            )
+            .expect_err("a non-activitypub self link must not resolve an actor");
+            assert!(
+                matches!(err, Error::NoActor(_)),
+                "expected NoActor for {kind}, got: {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn actor_url_requires_the_actor_id_to_match_the_requested_url() {
+        let actor = Actor::from_json(&serde_json::json!({
+            "id": "https://victim.test/users/alice",
+            "type": "Person",
+            "preferredUsername": "alice",
+            "publicKey": {
+                "id": "https://victim.test/users/alice#main-key",
+                "owner": "https://victim.test/users/alice",
+                "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nTEST\n-----END PUBLIC KEY-----"
+            }
+        }))
+        .expect("parse actor");
+
+        let err = bind_actor_id("https://evil.test/users/alice", actor.clone())
+            .expect_err("an actor whose id is another URL must be rejected");
+        assert!(
+            matches!(&err, Error::Object(message) if message.contains("https://victim.test/users/alice")),
+            "expected an actor id binding error, got: {err:?}"
+        );
+
+        let bound = bind_actor_id("https://victim.test/users/alice", actor)
+            .expect("the requested actor URL must resolve");
+        assert_eq!(bound.id, "https://victim.test/users/alice");
     }
 
     fn block_on<F: std::future::Future>(fut: F) -> F::Output {
