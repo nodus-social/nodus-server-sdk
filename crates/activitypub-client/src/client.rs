@@ -252,8 +252,8 @@ impl ActivityPub {
     /// Propagates transport and object errors.
     pub async fn first_page(&self, url: &str) -> Result<CollectionPage, Error> {
         let value = self.get(url).await?;
-        if value.get("orderedItems").is_some() || value.get("items").is_some() {
-            return CollectionPage::from_json(&value);
+        if let Some(page) = inline_page(&value)? {
+            return Ok(page);
         }
         let collection = Collection::from_json(&value)?;
         match collection.first {
@@ -664,6 +664,26 @@ async fn read_json_limited(
     }
 
     serde_json::from_slice(&body).map_err(|error| Error::Transport(error.to_string()))
+}
+
+/// The page a collection response carries inline, when it embeds its first page.
+///
+/// Mastodon's `Note.replies` embeds `first` as a `CollectionPage` object whose `items` and
+/// `next` live in the collection response itself, sometimes without an `id` for `link` to
+/// follow. Reading that embedded page before treating `first` as a URL keeps its members and
+/// cursor instead of dropping them or fetching a page that is already present.
+fn inline_page(value: &Value) -> Result<Option<CollectionPage>, Error> {
+    let inline = if has_members(value) {
+        Some(value)
+    } else {
+        value.get("first").filter(|first| has_members(first))
+    };
+    inline.map(CollectionPage::from_json).transpose()
+}
+
+/// Whether `value` carries collection members inline.
+fn has_members(value: &Value) -> bool {
+    value.get("orderedItems").is_some() || value.get("items").is_some()
 }
 
 /// The URL a note object points at, when callers only have a page.
@@ -1631,5 +1651,98 @@ mod tests {
             build_test_response(Some(14), vec![bytes::Bytes::from_static(b"not valid json")]);
         let err = block_on(read_json_limited(response, 1024)).unwrap_err();
         assert!(matches!(err, Error::Transport(_)));
+    }
+
+    #[test]
+    fn mastodon_inline_replies_first_page_keeps_items_and_next() {
+        let note_value: Value =
+            serde_json::from_str(include_str!("../tests/fixtures/mastodon_note.json"))
+                .expect("note fixture is JSON");
+        let note = Note::from_json(&note_value).expect("parse Mastodon note");
+        assert_eq!(
+            note.replies.as_deref(),
+            Some("https://mastodon.example/users/alice/statuses/1/replies")
+        );
+
+        let page = inline_page(note_value.get("replies").expect("fixture has replies"))
+            .expect("inline page parses")
+            .expect("Mastodon inline first page must be recognized");
+        assert_eq!(
+            page.items
+                .iter()
+                .map(|item| item["id"].as_str().expect("reply id"))
+                .collect::<Vec<_>>(),
+            [
+                "https://mastodon.example/users/bob/statuses/2",
+                "https://mastodon.example/users/carol/statuses/3",
+            ]
+        );
+        assert_eq!(
+            page.next.as_deref(),
+            Some("https://mastodon.example/users/alice/statuses/1/replies?page=true")
+        );
+    }
+
+    #[test]
+    fn inline_first_page_wins_over_its_id_and_reads_single_member_objects() {
+        let value = serde_json::json!({
+            "id": "https://mastodon.example/users/alice/statuses/1/replies",
+            "type": "Collection",
+            "totalItems": 1,
+            "first": {
+                "id": "https://mastodon.example/users/alice/statuses/1/replies?page=true",
+                "type": "OrderedCollectionPage",
+                "next": "https://mastodon.example/users/alice/statuses/1/replies?page=2",
+                "orderedItems": {
+                    "id": "https://mastodon.example/users/bob/statuses/2",
+                    "type": "Note"
+                }
+            }
+        });
+        let page = inline_page(&value)
+            .expect("inline page parses")
+            .expect("inline first must not be treated as a link");
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(
+            page.items[0]["id"],
+            "https://mastodon.example/users/bob/statuses/2"
+        );
+        assert_eq!(
+            page.next.as_deref(),
+            Some("https://mastodon.example/users/alice/statuses/1/replies?page=2")
+        );
+    }
+
+    #[test]
+    fn linked_first_page_is_left_for_the_client_to_fetch() {
+        let value = serde_json::json!({
+            "id": "https://mastodon.example/users/alice/statuses/1/replies",
+            "type": "Collection",
+            "first": "https://mastodon.example/users/alice/statuses/1/replies?page=true"
+        });
+        assert!(
+            inline_page(&value)
+                .expect("a linked collection is not an inline page error")
+                .is_none(),
+            "a first URL must be fetched by first_page, not read inline"
+        );
+    }
+
+    #[test]
+    fn top_level_collection_page_is_read_inline() {
+        let value = serde_json::json!({
+            "id": "https://mastodon.example/users/alice/outbox",
+            "type": "OrderedCollectionPage",
+            "orderedItems": [{"id": "https://mastodon.example/users/alice/statuses/1"}],
+            "next": "https://mastodon.example/users/alice/outbox?page=2"
+        });
+        let page = inline_page(&value)
+            .expect("top-level page parses")
+            .expect("a page response is already the first page");
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(
+            page.next.as_deref(),
+            Some("https://mastodon.example/users/alice/outbox?page=2")
+        );
     }
 }

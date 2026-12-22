@@ -1,0 +1,58 @@
+{
+  "@context": [
+    "https://www.w3.org/ns/activitystreams",
+    {
+      "ostatus": "http://ostatus.org#",
+      "atomUri": "ostatus:atomUri",
+      "inReplyToAtomUri": "ostatus:inReplyToAtomUri",
+      "conversation": "ostatus:conversation",
+      "sensitive": "as:sensitive",
+      "toot": "http://joinmastodon.org/ns#",
+      "votersCount": "toot:votersCount"
+    }
+  ],
+  "id": "https://mastodon.example/users/alice/statuses/1",
+  "type": "Note",
+  "summary": null,
+  "inReplyTo": null,
+  "published": "2024-01-01T00:00:00Z",
+  "url": "https://mastodon.example/@alice/1",
+  "attributedTo": "https://mastodon.example/users/alice",
+  "to": ["https://www.w3.org/ns/activitystreams#Public"],
+  "cc": ["https://mastodon.example/users/alice/followers"],
+  "sensitive": false,
+  "atomUri": "https://mastodon.example/users/alice/statuses/1",
+  "inReplyToAtomUri": null,
+  "conversation": "tag:mastodon.example,2024-01-01:objectId=1:objectType=Conversation",
+  "content": "<p>Hello fediverse</p>",
+  "contentMap": {
+    "en": "<p>Hello fediverse</p>"
+  },
+  "attachment": [],
+  "tag": [],
+  "replies": {
+    "id": "https://mastodon.example/users/alice/statuses/1/replies",
+    "type": "Collection",
+    "first": {
+      "type": "CollectionPage",
+      "next": "https://mastodon.example/users/alice/statuses/1/replies?page=true",
+      "partOf": "https://mastodon.example/users/alice/statuses/1/replies",
+      "items": [
+        {
+          "type": "Note",
+          "id": "https://mastodon.example/users/bob/statuses/2",
+          "inReplyTo": "https://mastodon.example/users/alice/statuses/1",
+          "content": "<p>First reply</p>",
+          "attributedTo": "https://mastodon.example/users/bob"
+        },
+        {
+          "type": "Note",
+          "id": "https://mastodon.example/users/carol/statuses/3",
+          "inReplyTo": "https://mastodon.example/users/alice/statuses/1",
+          "content": "<p>Second reply</p>",
+          "attributedTo": "https://mastodon.example/users/carol"
+        }
+      ]
+    }
+  }
+}

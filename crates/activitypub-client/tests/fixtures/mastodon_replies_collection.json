@@ -1,0 +1,26 @@
+{
+  "@context": "https://www.w3.org/ns/activitystreams",
+  "id": "https://mastodon.example/users/alice/statuses/1/replies",
+  "type": "Collection",
+  "first": {
+    "type": "CollectionPage",
+    "next": "https://mastodon.example/users/alice/statuses/1/replies?page=true",
+    "partOf": "https://mastodon.example/users/alice/statuses/1/replies",
+    "items": [
+      {
+        "type": "Note",
+        "id": "https://mastodon.example/users/bob/statuses/2",
+        "inReplyTo": "https://mastodon.example/users/alice/statuses/1",
+        "content": "<p>First reply</p>",
+        "attributedTo": "https://mastodon.example/users/bob"
+      },
+      {
+        "type": "Note",
+        "id": "https://mastodon.example/users/carol/statuses/3",
+        "inReplyTo": "https://mastodon.example/users/alice/statuses/1",
+        "content": "<p>Second reply</p>",
+        "attributedTo": "https://mastodon.example/users/carol"
+      }
+    ]
+  }
+}

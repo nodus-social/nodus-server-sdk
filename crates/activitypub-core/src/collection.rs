@@ -7,7 +7,7 @@
 use serde_json::{Value, json};
 
 use crate::Error;
-use crate::actor::{object_id, string, total_items};
+use crate::actor::{items, object_id, string, total_items};
 use crate::context::activity_context;
 
 /// A collection's header.
@@ -70,17 +70,18 @@ pub struct CollectionPage {
 impl CollectionPage {
     /// Parse a collection page, or a collection that carries items inline.
     ///
+    /// `items` and `orderedItems` may be an array or a single object, the latter being a
+    /// valid JSON-LD way to publish one member.
+    ///
     /// # Errors
-    /// [`Error::Object`] when neither `orderedItems` nor `items` is present.
+    /// [`Error::Object`] when neither `orderedItems` nor `items` is an array or object.
     pub fn from_json(value: &Value) -> Result<Self, Error> {
-        let items = value
-            .get("orderedItems")
-            .or_else(|| value.get("items"))
-            .and_then(Value::as_array)
-            .ok_or_else(|| Error::Object("collection page has no items".into()))?
-            .clone();
+        let raw = value.get("orderedItems").or_else(|| value.get("items"));
+        if !matches!(raw, Some(Value::Array(_) | Value::Object(_))) {
+            return Err(Error::Object("collection page has no items".into()));
+        }
         Ok(Self {
-            items,
+            items: items(raw).to_vec(),
             next: object_id(value.get("next")),
             total_items: total_items(Some(value)),
         })
@@ -144,5 +145,46 @@ mod tests {
             page.next.as_deref(),
             Some("https://a.example/users/alice/outbox?page=2")
         );
+    }
+
+    #[test]
+    fn collection_page_accepts_array_and_single_object_members() {
+        let member = json!({"id": "https://example.test/notes/1", "type": "Note"});
+        for key in ["items", "orderedItems"] {
+            let mut single = json!({"next": "https://example.test/page?2"});
+            single[key] = member.clone();
+            let page = CollectionPage::from_json(&single).expect("single object member must parse");
+            assert_eq!(page.items, vec![member.clone()]);
+            assert_eq!(page.next.as_deref(), Some("https://example.test/page?2"));
+
+            let mut many = json!({"totalItems": 2});
+            many[key] = json!([member.clone(), member.clone()]);
+            let page = CollectionPage::from_json(&many).expect("array members must parse");
+            assert_eq!(page.items.len(), 2);
+            assert_eq!(page.total_items, 2);
+        }
+    }
+
+    #[test]
+    fn collection_page_requires_an_array_or_object_member_list() {
+        let empty = json!({"items": [], "orderedItems": []});
+        assert_eq!(
+            CollectionPage::from_json(&empty)
+                .expect("empty array must parse")
+                .items,
+            Vec::<Value>::new()
+        );
+
+        for value in [
+            json!({}),
+            json!({"items": null}),
+            json!({"orderedItems": "https://example.test/notes/1"}),
+        ] {
+            let error = CollectionPage::from_json(&value).expect_err("non-members must fail");
+            assert!(
+                matches!(&error, Error::Object(message) if message.contains("no items")),
+                "expected a missing-items error, got: {error:?}"
+            );
+        }
     }
 }
