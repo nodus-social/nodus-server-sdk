@@ -32,6 +32,9 @@ pub enum ActivityKind {
     Announce,
     /// Like an object.
     Like,
+    /// React to an object with a custom emoji, as Misskey, Sharkey, Pleroma and
+    /// Akkoma federate it instead of `Like`.
+    EmojiReact,
     /// Block an actor.
     Block,
     /// Report an actor or object.
@@ -58,6 +61,7 @@ impl ActivityKind {
             Self::Update => "Update",
             Self::Announce => "Announce",
             Self::Like => "Like",
+            Self::EmojiReact => "EmojiReact",
             Self::Block => "Block",
             Self::Flag => "Flag",
             Self::Move => "Move",
@@ -79,6 +83,7 @@ impl ActivityKind {
             "Update" => Self::Update,
             "Announce" => Self::Announce,
             "Like" => Self::Like,
+            "EmojiReact" => Self::EmojiReact,
             "Block" => Self::Block,
             "Flag" => Self::Flag,
             "Move" => Self::Move,
@@ -94,14 +99,17 @@ impl ActivityKind {
 pub enum ActivityObject {
     /// A bare id, as sent by Follow, Like, Announce and Delete.
     Id(String),
-    /// An embedded object, as sent by Create and Update.
+    /// An embedded object, as sent by Create and Update, or a list of ids and
+    /// objects, as a `Flag` report sends to name every reported actor, status and
+    /// the evidence for them.
     Value(Value),
     /// An embedded activity, as sent by Undo and Accept.
     Activity(Box<Activity>),
 }
 
 impl ActivityObject {
-    /// The JSON form: a string for an id, an object for an embedded document.
+    /// The JSON form: a string for an id, an object for an embedded document, or
+    /// whatever document [`Self::Value`] holds, including an array.
     #[must_use]
     pub fn to_json(&self) -> Value {
         match self {
@@ -111,14 +119,18 @@ impl ActivityObject {
         }
     }
 
-    /// Parses an activity object from JSON: either a string URI, an embedded activity,
-    /// or an embedded object (such as a Note or Tombstone).
+    /// Parses an activity object from JSON: a string URI, an embedded activity, an
+    /// embedded object (such as a Note or Tombstone), or an array of ids and objects
+    /// (such as the `Flag` a Mastodon, Pleroma, Akkoma or Misskey report carries).
+    ///
+    /// An array is kept as sent, so the report round-trips unchanged.
     ///
     /// # Errors
-    /// [`Error::Object`] when the value is not a string or object.
+    /// [`Error::Object`] when the value is not a string, object or array.
     pub fn from_json(value: &Value) -> Result<Self, Error> {
         match value {
             Value::String(id) => Ok(Self::Id(id.clone())),
+            Value::Array(_) => Ok(Self::Value(value.clone())),
             Value::Object(_) => {
                 if value
                     .get("type")
@@ -134,7 +146,7 @@ impl ActivityObject {
                 Ok(Self::Value(value.clone()))
             }
             _ => Err(Error::Object(
-                "activity object is not an id or object".into(),
+                "activity object is not an id, object or array".into(),
             )),
         }
     }
@@ -427,6 +439,7 @@ mod tests {
             ActivityKind::Update,
             ActivityKind::Announce,
             ActivityKind::Like,
+            ActivityKind::EmojiReact,
             ActivityKind::Block,
             ActivityKind::Flag,
             ActivityKind::Move,
@@ -435,6 +448,134 @@ mod tests {
         ] {
             assert_eq!(ActivityKind::parse(kind.as_str()), Some(kind));
         }
+    }
+
+    #[test]
+    fn emoji_react_uses_its_wire_spelling() {
+        assert_eq!(ActivityKind::EmojiReact.as_str(), "EmojiReact");
+        assert_eq!(
+            ActivityKind::parse("EmojiReact"),
+            Some(ActivityKind::EmojiReact)
+        );
+        assert_eq!(
+            serde_json::to_value(ActivityKind::EmojiReact).expect("serialize kind"),
+            json!("EmojiReact")
+        );
+    }
+
+    #[test]
+    fn flag_with_array_object_round_trips() {
+        let object = json!([
+            "https://remote.example/users/troll",
+            "https://remote.example/users/troll/statuses/42",
+            "https://remote.example/users/troll/statuses/43"
+        ]);
+        let raw = json!({
+            "@context": "https://www.w3.org/ns/activitystreams",
+            "id": "https://mastodon.social/users/alice#reports/1",
+            "type": "Flag",
+            "actor": "https://mastodon.social/users/alice",
+            "content": "Harassment",
+            "object": object,
+            "to": ["https://remote.example/users/admin"]
+        });
+        let activity = Activity::from_json(&raw).expect("flag report");
+        assert_eq!(activity.kind, ActivityKind::Flag);
+        assert_eq!(activity.object, ActivityObject::Value(object.clone()));
+        assert_eq!(activity.to, vec!["https://remote.example/users/admin"]);
+        assert_eq!(activity.extra.get("content"), Some(&json!("Harassment")));
+
+        let serialized = activity.to_json();
+        assert_eq!(serialized["object"], object);
+        assert_eq!(
+            serialized["to"],
+            json!(["https://remote.example/users/admin"])
+        );
+        assert_eq!(serialized["content"], "Harassment");
+        assert_eq!(
+            Activity::from_json(&serialized).expect("round trip"),
+            activity
+        );
+    }
+
+    #[test]
+    fn an_array_object_of_ids_and_objects_is_kept_as_sent() {
+        let object = json!([
+            "https://remote.example/users/troll",
+            { "type": "Note", "id": "https://remote.example/notes/1" }
+        ]);
+        let parsed = ActivityObject::from_json(&object).expect("array object");
+        assert_eq!(parsed, ActivityObject::Value(object.clone()));
+        assert_eq!(parsed.to_json(), object);
+    }
+
+    #[test]
+    fn a_non_text_object_value_is_still_rejected() {
+        for value in [json!(7), json!(null), json!(true)] {
+            assert!(
+                ActivityObject::from_json(&value).is_err(),
+                "{value} is not an id, object or array"
+            );
+        }
+    }
+
+    #[test]
+    fn emoji_react_parses_and_round_trips() {
+        let raw = json!({
+            "@context": "https://www.w3.org/ns/activitystreams",
+            "id": "https://misskey.example/users/bob#reactions/1",
+            "type": "EmojiReact",
+            "actor": "https://misskey.example/users/bob",
+            "object": "https://a.example/notes/1",
+            "content": "🎉",
+            "_misskey_reaction": "🎉",
+            "to": ["https://a.example/users/a"]
+        });
+        let activity = Activity::from_json(&raw).expect("emoji react");
+        assert_eq!(activity.kind, ActivityKind::EmojiReact);
+        assert_eq!(
+            activity.object,
+            ActivityObject::Id("https://a.example/notes/1".into())
+        );
+        assert_eq!(activity.extra.get("content"), Some(&json!("🎉")));
+        assert_eq!(activity.extra.get("_misskey_reaction"), Some(&json!("🎉")));
+
+        let serialized = activity.to_json();
+        assert_eq!(serialized["type"], "EmojiReact");
+        assert_eq!(serialized["content"], "🎉");
+        assert_eq!(
+            Activity::from_json(&serialized).expect("round trip"),
+            activity
+        );
+    }
+
+    #[test]
+    fn undo_of_emoji_react_round_trips_as_an_embedded_activity() {
+        let raw = json!({
+            "@context": "https://www.w3.org/ns/activitystreams",
+            "id": "https://misskey.example/users/bob#reactions/1/undo",
+            "type": "Undo",
+            "actor": "https://misskey.example/users/bob",
+            "object": {
+                "id": "https://misskey.example/users/bob#reactions/1",
+                "type": "EmojiReact",
+                "actor": "https://misskey.example/users/bob",
+                "object": "https://a.example/notes/1",
+                "content": "🎉"
+            }
+        });
+        let activity = Activity::from_json(&raw).expect("undo emoji react");
+        assert_eq!(activity.kind, ActivityKind::Undo);
+        let ActivityObject::Activity(inner) = &activity.object else {
+            panic!("undo of EmojiReact should embed the activity");
+        };
+        assert_eq!(inner.kind, ActivityKind::EmojiReact);
+        assert_eq!(inner.extra.get("content"), Some(&json!("🎉")));
+
+        assert_eq!(
+            Activity::from_json(&activity.to_json()).expect("round trip"),
+            activity
+        );
     }
 
     #[test]

@@ -26,6 +26,7 @@ mod tests {
         let activities = [
             Activity::new(ActivityKind::Follow, "a", "b"),
             Activity::new(ActivityKind::Like, "a", "b"),
+            Activity::new(ActivityKind::EmojiReact, "a", "b"),
             Activity::new(ActivityKind::Announce, "a", "b"),
             Activity::new(ActivityKind::Block, "a", "b"),
             Activity::new(ActivityKind::Flag, "a", "b"),
@@ -151,6 +152,7 @@ mod tests {
             ActivityKind::Update,
             ActivityKind::Announce,
             ActivityKind::Like,
+            ActivityKind::EmojiReact,
             ActivityKind::Block,
             ActivityKind::Flag,
             ActivityKind::Move,
@@ -173,6 +175,56 @@ mod tests {
                 Some("https://a.example/activities/1")
             );
         }
+    }
+
+    #[test]
+    fn flag_with_array_object_deserializes_and_round_trips() {
+        let raw = json!({
+            "@context": "https://www.w3.org/ns/activitystreams",
+            "id": "https://mastodon.social/users/alice#reports/1",
+            "type": "Flag",
+            "actor": "https://mastodon.social/users/alice",
+            "content": "Spam",
+            "object": [
+                "https://remote.example/users/troll",
+                "https://remote.example/users/troll/statuses/1"
+            ],
+            "to": ["https://remote.example/users/admin"]
+        });
+        let activity: Activity = serde_json::from_value(raw.clone()).expect("deserialize flag");
+        assert_eq!(activity.kind, ActivityKind::Flag);
+        let ActivityObject::Value(object) = &activity.object else {
+            panic!("a Flag report's array object should be kept as a value");
+        };
+        assert_eq!(object, &raw["object"]);
+
+        let serialized = serde_json::to_value(&activity).expect("serialize");
+        assert_eq!(serialized["type"], "Flag");
+        assert_eq!(serialized["object"], raw["object"]);
+        assert_eq!(serialized["to"], raw["to"]);
+        assert_eq!(serialized["content"], "Spam");
+        let round_trip: Activity = serde_json::from_value(serialized).expect("round trip");
+        assert_eq!(round_trip, activity);
+    }
+
+    #[test]
+    fn emoji_react_deserializes_and_round_trips() {
+        let raw = json!({
+            "@context": "https://www.w3.org/ns/activitystreams",
+            "id": "https://pleroma.example/users/bob#reactions/1",
+            "type": "EmojiReact",
+            "actor": "https://pleroma.example/users/bob",
+            "object": "https://a.example/notes/1",
+            "content": ":blobcat:",
+            "to": ["https://a.example/users/a"]
+        });
+        let activity: Activity = serde_json::from_value(raw).expect("deserialize emoji react");
+        assert_eq!(activity.kind, ActivityKind::EmojiReact);
+        let serialized = serde_json::to_value(&activity).expect("serialize");
+        assert_eq!(serialized["type"], "EmojiReact");
+        assert_eq!(serialized["content"], ":blobcat:");
+        let round_trip: Activity = serde_json::from_value(serialized).expect("round trip");
+        assert_eq!(round_trip, activity);
     }
 
     #[test]
