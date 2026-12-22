@@ -3,6 +3,7 @@
 //! Signing and verification are ports: an instance chooses its key custody and crypto
 //! provider. The crate owns the header grammar and the canonical signing string.
 
+use std::collections::HashSet;
 use std::fmt;
 
 /// Why a signature header or signing string was invalid.
@@ -30,43 +31,68 @@ pub enum SignatureError {
 pub struct HttpSignature {
     /// Key id, normally an actor's `#main-key`.
     pub key_id: String,
-    /// `rsa-sha256`, `ed25519`, etc.
+    /// `rsa-sha256`, `hs2019`, `ed25519`, etc.
     pub algorithm: String,
     /// Header names in signing order.
     pub headers: Vec<String>,
     /// Base64 signature.
     pub signature: String,
+    /// Optional `created` parameter (Unix timestamp in seconds).
+    pub created: Option<i64>,
+    /// Optional `expires` parameter (Unix timestamp in seconds).
+    pub expires: Option<i64>,
 }
 
 impl HttpSignature {
     /// Parse the parameters of an HTTP signature header.
     ///
     /// # Errors
-    /// [`SignatureError::Malformed`] when a parameter is not quoted `key="value"`.
+    /// [`SignatureError::Malformed`] when the header is not a sequence of
+    /// `name="value"` quoted parameters (or integer `created`/`expires`
+    /// parameters), contains duplicate parameter names, or contains control
+    /// characters; [`SignatureError::Empty`] when `headers` is empty.
     pub fn parse(header: &str) -> Result<Self, SignatureError> {
+        if header
+            .bytes()
+            .any(|byte| byte.is_ascii_control() && byte != b'\t')
+        {
+            return Err(SignatureError::Malformed);
+        }
         let header = strip_signature_scheme(header);
+        if header.is_empty() {
+            return Err(SignatureError::Malformed);
+        }
+        let mut parser = ParameterParser::new(header);
+        let mut seen = HashSet::new();
         let mut key_id = None;
         let mut algorithm = None;
         let mut headers = None;
         let mut signature = None;
-        for part in header.split(',') {
-            let (name, value) = part.split_once('=').ok_or(SignatureError::Malformed)?;
-            let value = value.trim().trim_matches('"').to_owned();
-            match name.trim() {
-                "keyId" => key_id = Some(value),
-                "algorithm" => algorithm = Some(value),
-                "headers" => {
-                    let parsed: Vec<String> = value
-                        .split_whitespace()
-                        .map(str::to_ascii_lowercase)
-                        .collect();
-                    if parsed.is_empty() {
-                        return Err(SignatureError::Empty);
-                    }
-                    headers = Some(parsed);
+        let mut created = None;
+        let mut expires = None;
+        while let Some((name, value)) = parser.next_parameter()? {
+            if !seen.insert(name.to_ascii_lowercase()) {
+                return Err(SignatureError::Malformed);
+            }
+            if name.eq_ignore_ascii_case("keyId") {
+                key_id = Some(require_quoted(value)?);
+            } else if name.eq_ignore_ascii_case("algorithm") {
+                algorithm = Some(require_quoted(value)?);
+            } else if name.eq_ignore_ascii_case("headers") {
+                let parsed: Vec<String> = require_quoted(value)?
+                    .split_whitespace()
+                    .map(str::to_ascii_lowercase)
+                    .collect();
+                if parsed.is_empty() {
+                    return Err(SignatureError::Empty);
                 }
-                "signature" => signature = Some(value),
-                _ => {}
+                headers = Some(parsed);
+            } else if name.eq_ignore_ascii_case("signature") {
+                signature = Some(require_quoted(value)?);
+            } else if name.eq_ignore_ascii_case("created") {
+                created = Some(require_integer(value)?);
+            } else if name.eq_ignore_ascii_case("expires") {
+                expires = Some(require_integer(value)?);
             }
         }
         Ok(Self {
@@ -78,15 +104,20 @@ impl HttpSignature {
             signature: signature
                 .filter(|sig| !sig.is_empty())
                 .ok_or(SignatureError::Missing("signature"))?,
+            created,
+            expires,
         })
     }
 
     /// The canonical string a signer signs.
     ///
-    /// `request` is called with each lower-case header name in the declared order.
+    /// `request` is called with each lower-case header name in the declared order,
+    /// except `(created)` and `(expires)`, which resolve from this signature's own
+    /// `created` and `expires` parameters.
     ///
     /// # Errors
-    /// [`SignatureError::Empty`] when no headers were declared.
+    /// [`SignatureError::Empty`] when no headers were declared, or
+    /// [`SignatureError::Malformed`] when a declared header cannot be resolved.
     pub fn signing_string<F>(&self, mut request: F) -> Result<String, SignatureError>
     where
         F: FnMut(&str) -> Option<String>,
@@ -103,11 +134,160 @@ impl HttpSignature {
             } else {
                 header.as_str()
             };
-            let value = request(name).ok_or(SignatureError::Malformed)?;
+            let value = match name {
+                "(created)" => self
+                    .created
+                    .map(|created| created.to_string())
+                    .ok_or(SignatureError::Malformed)?,
+                "(expires)" => self
+                    .expires
+                    .map(|expires| expires.to_string())
+                    .ok_or(SignatureError::Malformed)?,
+                _ => request(name).ok_or(SignatureError::Malformed)?,
+            };
             lines.push(format!("{name}: {value}"));
         }
         Ok(lines.join("\n"))
     }
+}
+
+enum ParameterValue {
+    Quoted(String),
+    Token(String),
+}
+
+fn require_quoted(value: ParameterValue) -> Result<String, SignatureError> {
+    match value {
+        ParameterValue::Quoted(value) => Ok(value),
+        ParameterValue::Token(_) => Err(SignatureError::Malformed),
+    }
+}
+
+fn require_integer(value: ParameterValue) -> Result<i64, SignatureError> {
+    let raw = match value {
+        ParameterValue::Quoted(value) | ParameterValue::Token(value) => value,
+    };
+    raw.parse::<i64>().map_err(|_| SignatureError::Malformed)
+}
+
+struct ParameterParser<'a> {
+    input: &'a str,
+    position: usize,
+}
+
+impl<'a> ParameterParser<'a> {
+    fn new(input: &'a str) -> Self {
+        Self { input, position: 0 }
+    }
+
+    fn remaining(&self) -> &'a str {
+        &self.input[self.position..]
+    }
+
+    fn skip_ows(&mut self) {
+        while matches!(self.remaining().as_bytes().first(), Some(b' ' | b'\t')) {
+            self.position += 1;
+        }
+    }
+
+    fn parse_token(&mut self) -> Result<&'a str, SignatureError> {
+        let start = self.position;
+        while let Some(&byte) = self.remaining().as_bytes().first() {
+            if is_http_token_byte(byte) {
+                self.position += 1;
+            } else {
+                break;
+            }
+        }
+        if self.position == start {
+            return Err(SignatureError::Malformed);
+        }
+        Ok(&self.input[start..self.position])
+    }
+
+    fn parse_quoted(&mut self) -> Result<String, SignatureError> {
+        if !self.remaining().starts_with('"') {
+            return Err(SignatureError::Malformed);
+        }
+        self.position += 1;
+        let mut value = String::new();
+        loop {
+            let Some(character) = self.remaining().chars().next() else {
+                return Err(SignatureError::Malformed);
+            };
+            self.position += character.len_utf8();
+            match character {
+                '"' => return Ok(value),
+                '\\' => {
+                    let Some(escaped) = self.remaining().chars().next() else {
+                        return Err(SignatureError::Malformed);
+                    };
+                    if escaped.is_control() && escaped != '\t' {
+                        return Err(SignatureError::Malformed);
+                    }
+                    self.position += escaped.len_utf8();
+                    value.push(escaped);
+                }
+                character if character.is_control() && character != '\t' => {
+                    return Err(SignatureError::Malformed);
+                }
+                character => value.push(character),
+            }
+        }
+    }
+
+    fn next_parameter(&mut self) -> Result<Option<(&'a str, ParameterValue)>, SignatureError> {
+        self.skip_ows();
+        if self.remaining().is_empty() {
+            return Ok(None);
+        }
+        let name = self.parse_token()?;
+        self.skip_ows();
+        if !self.remaining().starts_with('=') {
+            return Err(SignatureError::Malformed);
+        }
+        self.position += 1;
+        self.skip_ows();
+        let value = if self.remaining().starts_with('"') {
+            ParameterValue::Quoted(self.parse_quoted()?)
+        } else {
+            ParameterValue::Token(self.parse_token()?.to_owned())
+        };
+        self.skip_ows();
+        match self.remaining().chars().next() {
+            None => Ok(Some((name, value))),
+            Some(',') => {
+                self.position += 1;
+                self.skip_ows();
+                if self.remaining().is_empty() {
+                    return Err(SignatureError::Malformed);
+                }
+                Ok(Some((name, value)))
+            }
+            Some(_) => Err(SignatureError::Malformed),
+        }
+    }
+}
+
+fn is_http_token_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric()
+        || matches!(
+            byte,
+            b'!' | b'#'
+                | b'$'
+                | b'%'
+                | b'&'
+                | b'\''
+                | b'*'
+                | b'+'
+                | b'-'
+                | b'.'
+                | b'^'
+                | b'_'
+                | b'`'
+                | b'|'
+                | b'~'
+        )
 }
 
 fn strip_signature_scheme(header: &str) -> &str {
@@ -120,15 +300,35 @@ fn strip_signature_scheme(header: &str) -> &str {
 
 impl fmt::Display for HttpSignature {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            formatter,
-            "keyId=\"{}\",algorithm=\"{}\",headers=\"{}\",signature=\"{}\"",
-            self.key_id,
-            self.algorithm,
-            self.headers.join(" "),
-            self.signature
-        )
+        formatter.write_str("keyId=")?;
+        write_quoted(formatter, &self.key_id)?;
+        formatter.write_str(",algorithm=")?;
+        write_quoted(formatter, &self.algorithm)?;
+        formatter.write_str(",headers=")?;
+        write_quoted(formatter, &self.headers.join(" "))?;
+        if let Some(created) = self.created {
+            write!(formatter, ",created={created}")?;
+        }
+        if let Some(expires) = self.expires {
+            write!(formatter, ",expires={expires}")?;
+        }
+        formatter.write_str(",signature=")?;
+        write_quoted(formatter, &self.signature)
     }
+}
+
+fn write_quoted(formatter: &mut fmt::Formatter<'_>, value: &str) -> fmt::Result {
+    if value.chars().any(char::is_control) {
+        return Err(fmt::Error);
+    }
+    formatter.write_str("\"")?;
+    for character in value.chars() {
+        if matches!(character, '"' | '\\') {
+            formatter.write_str("\\")?;
+        }
+        write!(formatter, "{character}")?;
+    }
+    formatter.write_str("\"")
 }
 
 /// A signer supplied by the host.
@@ -200,7 +400,7 @@ pub mod crypto {
         }
     }
 
-    /// An RSA public key that verifies `rsa-sha256`.
+    /// An RSA public key that verifies `rsa-sha256` and `hs2019` (as RSA-SHA256).
     #[derive(Debug)]
     pub struct RsaVerifier {
         key: VerifyingKey<Sha256>,
@@ -229,7 +429,9 @@ pub mod crypto {
             message: &[u8],
             signature: &str,
         ) -> Result<(), SignatureError> {
-            if algorithm != "rsa-sha256" {
+            if !algorithm.eq_ignore_ascii_case("rsa-sha256")
+                && !algorithm.eq_ignore_ascii_case("hs2019")
+            {
                 return Err(SignatureError::Algorithm(algorithm.to_owned()));
             }
             let bytes = base64::engine::general_purpose::STANDARD
@@ -335,6 +537,8 @@ mod tests {
             algorithm: "rsa-sha256".to_owned(),
             headers: vec!["Host".to_owned(), "Date".to_owned()],
             signature: "s".to_owned(),
+            created: None,
+            expires: None,
         };
         let mut seen = Vec::new();
         let message = manual
@@ -376,6 +580,106 @@ mod tests {
 
         let err = HttpSignature::parse(r#"keyId="k",signature="""#).unwrap_err();
         assert!(matches!(err, SignatureError::Missing("signature")));
+    }
+
+    #[test]
+    fn parses_created_and_expires_parameters_and_pseudo_headers() {
+        let signature = HttpSignature::parse(
+            r#"keyId="k",algorithm="hs2019",created=1700000000,expires=1700000300,headers="(request-target) (created) (expires) host",signature="s""#,
+        )
+        .expect("signature");
+        assert_eq!(signature.algorithm, "hs2019");
+        assert_eq!(signature.created, Some(1_700_000_000));
+        assert_eq!(signature.expires, Some(1_700_000_300));
+
+        let message = signature
+            .signing_string(|name| {
+                Some(match name {
+                    "(request-target)" => "post /inbox".to_owned(),
+                    "host" => "example.social".to_owned(),
+                    _ => return None,
+                })
+            })
+            .expect("signing string");
+        assert_eq!(
+            message,
+            "(request-target): post /inbox\n(created): 1700000000\n(expires): 1700000300\nhost: example.social"
+        );
+
+        let missing = HttpSignature::parse(r#"keyId="k",headers="(created)",signature="s""#)
+            .expect("signature");
+        assert!(matches!(
+            missing.signing_string(|_| Some("unused".to_owned())),
+            Err(SignatureError::Malformed)
+        ));
+    }
+
+    #[test]
+    fn rejects_duplicate_signature_parameters() {
+        for header in [
+            r#"keyId="k",keyId="other",headers="host",signature="s""#,
+            r#"keyId="k",algorithm="rsa-sha256",algorithm="hs2019",headers="host",signature="s""#,
+            r#"keyId="k",headers="host",headers="date",signature="s""#,
+            r#"keyId="k",signature="s",signature="other""#,
+            r#"keyId="k",created=1,created=2,headers="host",signature="s""#,
+            r#"keyId="k",keyid="other",headers="host",signature="s""#,
+        ] {
+            let err = HttpSignature::parse(header).unwrap_err();
+            assert!(
+                matches!(err, SignatureError::Malformed),
+                "header={header} should be rejected as malformed, got {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_malformed_parameters_and_control_characters() {
+        for header in [
+            "",
+            r#"keyId=k,headers="host",signature="s""#,
+            r#"keyId="k,headers="host",signature="s""#,
+            r#"keyId="k",headers="host",signature="s","#,
+            r#"keyId="k" headers="host",signature="s""#,
+            r#"keyId="k",headers="host",signature="s",bad"#,
+            "keyId=\"k\",headers=\"host\",signature=\"s\n\"",
+            r#"keyId="k",created=not-a-number,headers="host",signature="s""#,
+        ] {
+            let err = HttpSignature::parse(header).unwrap_err();
+            assert!(
+                matches!(err, SignatureError::Malformed),
+                "header={header:?} should be malformed, got {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn display_quotes_escapes_and_round_trips_created_and_expires() {
+        use std::fmt::Write as _;
+
+        let signature = HttpSignature {
+            key_id: "https://example.social/users/a\\\"b#main-key".to_owned(),
+            algorithm: "hs2019".to_owned(),
+            headers: vec!["(request-target)".to_owned(), "host".to_owned()],
+            signature: "a\\b\"c".to_owned(),
+            created: Some(1_700_000_000),
+            expires: Some(1_700_000_300),
+        };
+        let rendered = signature.to_string();
+        assert!(rendered.contains(r#"keyId="https://example.social/users/a\\\"b#main-key""#));
+        assert!(rendered.contains(",created=1700000000,expires=1700000300,"));
+        let parsed = HttpSignature::parse(&rendered).expect("round trip");
+        assert_eq!(signature, parsed);
+
+        let injected = HttpSignature {
+            key_id: "k\r\nX-Evil: 1".to_owned(),
+            algorithm: "rsa-sha256".to_owned(),
+            headers: vec!["host".to_owned()],
+            signature: "s".to_owned(),
+            created: None,
+            expires: None,
+        };
+        let mut output = String::new();
+        assert!(write!(&mut output, "{injected}").is_err());
     }
 
     #[cfg(feature = "crypto")]
@@ -468,6 +772,33 @@ r64BoKdpR8YlbcOnIBBVrvwrPLlm/+DMTwIDAQAB
                 &signature,
             )
             .expect("verify with pkcs1");
+
+        for algorithm in ["hs2019", "HS2019", "RSA-SHA256", "Rsa-Sha256"] {
+            spki_verifier
+                .verify(
+                    "https://example.social/users/a#main-key",
+                    algorithm,
+                    message,
+                    &signature,
+                )
+                .unwrap_or_else(|error| panic!("algorithm {algorithm} should verify: {error}"));
+        }
+
+        let err = spki_verifier
+            .verify(
+                "https://example.social/users/a#main-key",
+                "rsa-sha512",
+                message,
+                &signature,
+            )
+            .unwrap_err();
+        assert!(matches!(err, SignatureError::Algorithm(algorithm) if algorithm == "rsa-sha512"));
+    }
+
+    #[cfg(feature = "crypto")]
+    #[test]
+    fn rejects_invalid_public_key_pem() {
+        use super::crypto::RsaVerifier;
 
         let err = RsaVerifier::from_public_key_pem("not a pem").unwrap_err();
         assert!(matches!(err, SignatureError::Crypto(_)));

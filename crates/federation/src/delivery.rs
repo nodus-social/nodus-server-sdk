@@ -49,6 +49,12 @@ pub struct SignedRequest<'a> {
     pub digest: &'a str,
     /// Raw `Signature` or `Authorization: Signature ...` header value.
     pub signature: &'a str,
+    /// Additional request headers that may be covered by the signature.
+    ///
+    /// Names are matched case-insensitively. Each name must be a unique HTTP
+    /// header token and must not duplicate `Host`, `Date`, `Digest`, or
+    /// `Signature`.
+    pub headers: &'a [(&'a str, &'a str)],
     /// Raw request body bytes.
     pub body: &'a [u8],
 }
@@ -66,7 +72,11 @@ impl SignedRequest<'_> {
             "host" => Some(self.host.to_owned()),
             "date" => Some(self.date.to_owned()),
             "digest" => Some(self.digest.to_owned()),
-            _ => None,
+            _ => self
+                .headers
+                .iter()
+                .find(|(header_name, _)| header_name.eq_ignore_ascii_case(name))
+                .map(|(_, value)| (*value).to_owned()),
         }
     }
 
@@ -252,8 +262,53 @@ impl SignedRequest<'_> {
                 )));
             }
         }
-        Ok(())
+        validate_additional_headers(self.headers)
     }
+}
+
+fn validate_additional_headers(headers: &[(&str, &str)]) -> Result<(), DeliveryError> {
+    let mut seen = HashSet::with_capacity(headers.len());
+    for &(name, value) in headers {
+        let lower = name.to_ascii_lowercase();
+        if !is_http_token(name)
+            || matches!(lower.as_str(), "host" | "date" | "digest" | "signature")
+            || !seen.insert(lower)
+        {
+            return Err(DeliveryError::Signature(format!(
+                "invalid or duplicate header in signed request: {name}"
+            )));
+        }
+        if value.trim().is_empty() || value.bytes().any(|byte| byte.is_ascii_control()) {
+            return Err(DeliveryError::Signature(format!(
+                "invalid {name} header in signed request"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn is_http_token(name: &str) -> bool {
+    !name.is_empty()
+        && name.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric()
+                || matches!(
+                    byte,
+                    b'!' | b'#'
+                        | b'$'
+                        | b'%'
+                        | b'&'
+                        | b'\''
+                        | b'*'
+                        | b'+'
+                        | b'-'
+                        | b'.'
+                        | b'^'
+                        | b'_'
+                        | b'`'
+                        | b'|'
+                        | b'~'
+                )
+        })
 }
 
 fn validate_required_headers(signature: &HttpSignature) -> Result<(), DeliveryError> {
@@ -390,6 +445,7 @@ mod tests {
             date: "Thu, 12 Nov 2026 03:00:00 GMT",
             digest: "SHA-256=stub",
             signature: sig,
+            headers: &[],
             body: &body,
         };
 
@@ -430,6 +486,7 @@ mod tests {
                 date: "Thu, 12 Nov 2026 03:00:00 GMT",
                 digest: "SHA-256=stub",
                 signature: &sig,
+                headers: &[],
                 body: &body,
             };
             let err = request
@@ -457,6 +514,7 @@ mod tests {
             date: "Thu, 12 Nov 2026 03:00:00 GMT",
             digest: "SHA-256=stub",
             signature: sig_no_headers,
+            headers: &[],
             body: &body,
         };
         let err = request
@@ -489,6 +547,7 @@ mod tests {
                 date: bad_date,
                 digest: "SHA-256=stub",
                 signature: sig,
+                headers: &[],
                 body: &body,
             };
             let err = request
@@ -518,6 +577,7 @@ mod tests {
                 date: edge_date,
                 digest: "SHA-256=stub",
                 signature: sig,
+                headers: &[],
                 body: &body,
             };
             request
@@ -543,6 +603,7 @@ mod tests {
             date: "Thu, 12 Nov 2026 03:00:00 GMT",
             digest: "SHA-256=stub",
             signature: sig,
+            headers: &[],
             body: &body,
         };
 
@@ -594,6 +655,7 @@ mod tests {
             date: "Thu, 12 Nov 2026 03:00:00 GMT",
             digest: "SHA-256=stub",
             signature: dup_sig,
+            headers: &[],
             body: &body,
         };
         assert!(matches!(
@@ -638,6 +700,54 @@ mod tests {
             ),
             Err(DeliveryError::Signature(_))
         ));
+    }
+
+    #[test]
+    fn resolves_extra_headers_case_insensitively_and_rejects_invalid_ones() {
+        let body = sample_activity_bytes("https://example.social/users/alice");
+        let sig = r#"keyId="https://example.social/users/alice#main-key",headers="(request-target) host date digest content-type",signature="valid-sig""#;
+        let request = SignedRequest {
+            method: "POST",
+            path: "/inbox",
+            host: "target.example",
+            date: "Thu, 12 Nov 2026 03:00:00 GMT",
+            digest: "SHA-256=stub",
+            signature: sig,
+            headers: &[("Content-Type", "application/activity+json")],
+            body: &body,
+        };
+        assert_eq!(
+            request.header_value("content-type").as_deref(),
+            Some("application/activity+json")
+        );
+        request
+            .verify_with_digest_at(
+                &StubVerifier,
+                |_, _| true,
+                |_| Some("https://example.social/users/alice".to_owned()),
+                fixed_now(),
+                DEFAULT_MAX_CLOCK_SKEW,
+            )
+            .expect("extra signed header should be accepted");
+
+        let invalid_cases: [&[(&str, &str)]; 6] = [
+            &[("content-type", "a"), ("Content-Type", "b")],
+            &[("host", "other.example")],
+            &[("content type", "a")],
+            &[("", "a")],
+            &[("content-type", "a\nb")],
+            &[("content-type", "")],
+        ];
+        for headers in invalid_cases {
+            let invalid = SignedRequest { headers, ..request };
+            let err = invalid
+                .validate_metadata_at(fixed_now(), DEFAULT_MAX_CLOCK_SKEW)
+                .unwrap_err();
+            assert!(
+                matches!(err, DeliveryError::Signature(_)),
+                "headers={headers:?} should be rejected, got {err:?}"
+            );
+        }
     }
 
     #[cfg(feature = "crypto")]
@@ -715,6 +825,8 @@ TwIDAQAB
                     .map(str::to_ascii_lowercase)
                     .collect(),
                 signature: "placeholder".to_owned(),
+                created: None,
+                expires: None,
             };
             let message = signing_sig
                 .signing_string(|name| draft.header_value(name))
@@ -744,6 +856,7 @@ TwIDAQAB
                 date,
                 digest: &digest,
                 signature: "",
+                headers: &[],
                 body: &body,
             };
             let signature = sign_request(
@@ -789,6 +902,137 @@ TwIDAQAB
         }
 
         #[test]
+        fn verify_at_accepts_extra_signed_content_type_header() {
+            let signer = RsaSigner::from_pkcs8_pem(ALICE_PRIVATE_KEY_PKCS8).expect("signer");
+            let verifier =
+                RsaVerifier::from_public_key_pem(ALICE_PUBLIC_KEY_SPKI).expect("verifier");
+            let actor = "https://remote.example/users/alice";
+            let key_id = "https://remote.example/users/alice#main-key";
+            let body = sample_activity_bytes(actor);
+            let digest = body_digest(&body);
+            let date = "Thu, 12 Nov 2026 03:00:00 GMT";
+            let mut request = SignedRequest {
+                method: "POST",
+                path: "/users/bob/inbox",
+                host: "local.example",
+                date,
+                digest: &digest,
+                signature: "",
+                headers: &[("Content-Type", "application/activity+json")],
+                body: &body,
+            };
+            let signature = sign_request(
+                &signer,
+                key_id,
+                &request,
+                "(request-target) host date digest content-type",
+            );
+            request.signature = &signature;
+
+            request
+                .verify_at(
+                    &verifier,
+                    |kid| (kid == key_id).then(|| actor.to_owned()),
+                    fixed_now(),
+                    DEFAULT_MAX_CLOCK_SKEW,
+                )
+                .expect("signature covering content-type should verify");
+
+            let tampered = SignedRequest {
+                headers: &[("content-type", "application/json")],
+                ..request
+            };
+            assert!(matches!(
+                tampered.verify_at(
+                    &verifier,
+                    |kid| (kid == key_id).then(|| actor.to_owned()),
+                    fixed_now(),
+                    DEFAULT_MAX_CLOCK_SKEW,
+                ),
+                Err(DeliveryError::Signature(_))
+            ));
+        }
+
+        #[test]
+        fn verify_at_accepts_hs2019_with_created_pseudo_header() {
+            let signer = RsaSigner::from_pkcs8_pem(ALICE_PRIVATE_KEY_PKCS8).expect("signer");
+            let verifier =
+                RsaVerifier::from_public_key_pem(ALICE_PUBLIC_KEY_SPKI).expect("verifier");
+            let actor = "https://remote.example/users/alice";
+            let key_id = "https://remote.example/users/alice#main-key";
+            let body = sample_activity_bytes(actor);
+            let digest = body_digest(&body);
+            let date = "Thu, 12 Nov 2026 03:00:00 GMT";
+            let created = fixed_now().timestamp();
+            let mut request = SignedRequest {
+                method: "POST",
+                path: "/inbox",
+                host: "local.example",
+                date,
+                digest: &digest,
+                signature: "",
+                headers: &[("content-type", "application/activity+json")],
+                body: &body,
+            };
+            let template = HttpSignature {
+                key_id: key_id.to_owned(),
+                algorithm: "hs2019".to_owned(),
+                headers: [
+                    "(request-target)",
+                    "(created)",
+                    "host",
+                    "date",
+                    "digest",
+                    "content-type",
+                ]
+                .map(str::to_owned)
+                .to_vec(),
+                signature: "placeholder".to_owned(),
+                created: Some(created),
+                expires: None,
+            };
+            let message = template
+                .signing_string(|name| request.header_value(name))
+                .expect("signing string");
+            assert!(message.contains(&format!("(created): {created}")));
+            let signature_b64 = signer
+                .sign(key_id, "rsa-sha256", message.as_bytes())
+                .expect("sign");
+            let header = format!(
+                r#"Signature keyId="{key_id}",algorithm="hs2019",created={created},headers="(request-target) (created) host date digest content-type",signature="{signature_b64}""#
+            );
+            request.signature = &header;
+
+            let activity = request
+                .verify_at(
+                    &verifier,
+                    |kid| (kid == key_id).then(|| actor.to_owned()),
+                    fixed_now(),
+                    DEFAULT_MAX_CLOCK_SKEW,
+                )
+                .expect("hs2019 signature with (created) should verify");
+            assert_eq!(activity.actor(), actor);
+
+            let tampered_header = format!(
+                r#"Signature keyId="{key_id}",algorithm="hs2019",created={},headers="(request-target) (created) host date digest content-type",signature="{signature_b64}""#,
+                created + 1
+            );
+            let tampered = SignedRequest {
+                signature: &tampered_header,
+                ..request
+            };
+            assert!(matches!(
+                tampered.verify_at(
+                    &verifier,
+                    |kid| (kid == key_id).then(|| actor.to_owned()),
+                    fixed_now(),
+                    DEFAULT_MAX_CLOCK_SKEW,
+                ),
+                Err(DeliveryError::Signature(_))
+            ));
+        }
+
+        #[test]
         fn verify_accepts_current_utc_timestamp() {
             let signer = RsaSigner::from_pkcs8_pem(ALICE_PRIVATE_KEY_PKCS8).expect("signer");
             let verifier =
@@ -805,6 +1049,7 @@ TwIDAQAB
                 date: &date,
                 digest: &digest,
                 signature: "",
+                headers: &[],
                 body: &body,
             };
             let signature = sign_request(
@@ -842,6 +1087,7 @@ TwIDAQAB
                 date,
                 digest: &digest,
                 signature: "",
+                headers: &[],
                 body: &original_body,
             };
             let signature = sign_request(
@@ -938,6 +1184,7 @@ TwIDAQAB
                 date,
                 digest: &digest,
                 signature: "",
+                headers: &[],
                 body: &body,
             };
             let signature = sign_request(
@@ -1011,6 +1258,7 @@ TwIDAQAB
                 date,
                 digest: &digest,
                 signature: "",
+                headers: &[],
                 body: &spoofed_body,
             };
             let signature = sign_request(
@@ -1048,6 +1296,7 @@ TwIDAQAB
                 date,
                 digest: &digest,
                 signature: "",
+                headers: &[],
                 body,
             };
             let signature = sign_request(
@@ -1113,6 +1362,7 @@ TwIDAQAB
                 date,
                 digest: &digest,
                 signature: "",
+                headers: &[],
                 body: &body,
             };
             let signature = sign_request(

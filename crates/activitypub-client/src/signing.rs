@@ -75,6 +75,8 @@ impl HttpSigner {
             algorithm: ALGORITHM.to_owned(),
             headers: headers.iter().map(|name| (*name).to_owned()).collect(),
             signature: String::new(),
+            created: None,
+            expires: None,
         };
         let message = signature.signing_string(|name| match name {
             REQUEST_TARGET => Some(target.clone()),
