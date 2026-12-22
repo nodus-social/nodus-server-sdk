@@ -25,6 +25,11 @@ const ACTOR_JSON: &str =
 const REMOTE_ACTOR_JSON: &str =
     r#"{"id":"https://b.example/users/alice","type":"Person","preferredUsername":"alice"}"#;
 
+const RENAMED_ACTOR_JSON: &str =
+    r#"{"id":"https://a.example/users/bob","type":"Person","preferredUsername":"bob"}"#;
+
+const WEBFINGER_JRD: &str = r#"{"subject":"acct:alice@a.example","links":[{"rel":"self","type":"application/activity+json","href":"https://a.example/@alice"}]}"#;
+
 const PRIVATE_KEY: &str = "\
 -----BEGIN PRIVATE KEY-----
 MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQDEp4TevhjMMyzN
@@ -421,5 +426,55 @@ async fn signed_get_stops_after_ten_redirects() {
         server.take().len(),
         11,
         "the first request plus ten followed redirects"
+    );
+}
+
+#[tokio::test]
+async fn actor_url_rejects_a_redirect_whose_document_names_another_actor() {
+    let server = MockServer::start(vec![
+        ("/@alice", Reply::Redirect("/users/alice".to_owned())),
+        ("/users/alice", Reply::Json(RENAMED_ACTOR_JSON)),
+    ])
+    .await;
+    let client = signed_client(&[("a.example", server.addr)]);
+
+    let error = client
+        .actor_url("https://a.example/@alice")
+        .await
+        .expect_err("a redirect to another actor's document must be refused");
+
+    assert!(
+        matches!(&error, Error::Object(message)
+            if message.contains("does not match fetched URL")
+                && message.contains("https://a.example/users/bob")),
+        "got {error:?}"
+    );
+}
+
+#[tokio::test]
+async fn actor_rejects_a_cross_origin_identity_migration() {
+    let origin = MockServer::start(vec![
+        (
+            "/.well-known/webfinger?resource=acct%3Aalice%40a.example",
+            Reply::Json(WEBFINGER_JRD),
+        ),
+        (
+            "/@alice",
+            Reply::Redirect("https://b.example/users/alice".to_owned()),
+        ),
+    ])
+    .await;
+    let target = MockServer::start(vec![("/users/alice", Reply::Json(REMOTE_ACTOR_JSON))]).await;
+    let client = signed_client(&[("a.example", origin.addr), ("b.example", target.addr)]);
+
+    let error = client
+        .actor("alice@a.example")
+        .await
+        .expect_err("a handle must not resolve to another origin's actor");
+
+    assert!(
+        matches!(&error, Error::Object(message)
+            if message.contains("not on the WebFinger origin")),
+        "got {error:?}"
     );
 }

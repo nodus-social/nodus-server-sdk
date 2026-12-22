@@ -179,13 +179,27 @@ impl ActivityPub {
     /// Read an actor by handle.
     ///
     /// The handle, the WebFinger document, and the actor document are all bound together: see
-    /// [`ActivityPub::webfinger`] and [`ActivityPub::actor_url`].
+    /// [`ActivityPub::webfinger`] and [`ActivityPub::actor_url`]. The resolved actor id must
+    /// also stay on the WebFinger self link's origin: a same-origin canonical redirect
+    /// (`/@alice` to `/users/alice`) binds, while a cross-origin redirect to another instance's
+    /// actor is rejected so a handle cannot be made to name a foreign identity.
     ///
     /// # Errors
-    /// Propagates WebFinger, transport, and object errors.
+    /// Propagates WebFinger, transport, and object errors; [`Error::Object`] when the resolved
+    /// actor id is on another origin than the WebFinger self link.
     pub async fn actor(&self, acct: &str) -> Result<Actor, Error> {
         let url = self.webfinger(acct).await?;
-        self.actor_url(&url).await
+        let actor = self.actor_url(&url).await?;
+        let requested = Url::parse(&url).map_err(|_| Error::Url(url.clone()))?;
+        let fetched = Url::parse(&actor.id)
+            .map_err(|_| Error::Object(format!("actor id {} is not a URL", actor.id)))?;
+        if requested.origin() != fetched.origin() {
+            return Err(Error::Object(format!(
+                "actor id {} is not on the WebFinger origin {url}",
+                actor.id
+            )));
+        }
+        Ok(actor)
     }
 
     /// Read an actor by actor URL.
@@ -360,7 +374,7 @@ fn is_same_origin(url: &str, host: &str) -> bool {
 fn bind_actor_id(url: &str, actor: Actor) -> Result<Actor, Error> {
     if actor.id != url {
         return Err(Error::Object(format!(
-            "actor id {} does not match requested URL {url}",
+            "actor id {} does not match fetched URL {url}",
             actor.id
         )));
     }
@@ -1121,7 +1135,7 @@ mod tests {
     }
 
     #[test]
-    fn actor_url_requires_the_actor_id_to_match_the_requested_url() {
+    fn bind_actor_id_requires_the_actor_id_to_match_the_fetched_url() {
         let actor = Actor::from_json(&serde_json::json!({
             "id": "https://victim.test/users/alice",
             "type": "Person",
@@ -1142,7 +1156,7 @@ mod tests {
         );
 
         let bound = bind_actor_id("https://victim.test/users/alice", actor)
-            .expect("the requested actor URL must resolve");
+            .expect("the fetched actor URL must resolve");
         assert_eq!(bound.id, "https://victim.test/users/alice");
     }
 
