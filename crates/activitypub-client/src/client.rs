@@ -28,24 +28,54 @@ impl Default for ActivityPub {
     }
 }
 
+/// The `reqwest` client builder every default `ActivityPub` client is built from.
+///
+/// The timeout, the redirect policy, and [`SafeDnsResolver`] are installed here so no constructor
+/// can produce a client that silently lacks them.
+fn hardened_client_builder() -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .user_agent("nodus-activitypub/0.1")
+        .redirect(safe_redirect_policy())
+        .dns_resolver(Arc::new(SafeDnsResolver))
+}
+
 impl ActivityPub {
     /// A client with a short timeout, an ActivityPub accept header, and SSRF protections.
+    ///
+    /// # Panics
+    /// Panics when the hardened client cannot be built. There is no unhardened fallback: see
+    /// [`ActivityPub::try_new`] to handle the failure instead.
     #[must_use]
     pub fn new() -> Self {
-        let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(15))
-            .user_agent("nodus-activitypub/0.1")
-            .redirect(safe_redirect_policy())
-            .dns_resolver(Arc::new(SafeDnsResolver))
-            .build()
-            .unwrap_or_default();
-        Self {
+        Self::try_new().expect("hardened ActivityPub client must build; refusing to disable SSRF, redirect, and timeout guards")
+    }
+
+    /// Like [`ActivityPub::new`], but reports a hardened client build failure.
+    ///
+    /// # Errors
+    /// [`Error::Transport`] when `reqwest` cannot build the hardened client.
+    pub fn try_new() -> Result<Self, Error> {
+        Self::from_builder(hardened_client_builder())
+    }
+
+    fn from_builder(builder: reqwest::ClientBuilder) -> Result<Self, Error> {
+        let client = builder.build().map_err(|error| {
+            Error::Transport(format!(
+                "failed to build hardened ActivityPub client: {error}"
+            ))
+        })?;
+        Ok(Self {
             client,
             signer: None,
-        }
+        })
     }
 
     /// Construct an ActivityPub client using an existing `reqwest::Client`.
+    ///
+    /// The client is used as-is: unlike [`ActivityPub::new`], the SSRF resolver, the redirect
+    /// policy, and the timeout are not applied. Prefer [`ActivityPub::new`] or
+    /// [`ActivityPub::try_new`].
     #[must_use]
     pub fn from_client(client: reqwest::Client) -> Self {
         Self {
@@ -479,6 +509,69 @@ pub fn note_url(value: &Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn try_new_builds_client_with_redirect_policy_and_timeout() {
+        let client = ActivityPub::try_new().expect("hardened client must build");
+        let debug = format!("{client:?}");
+        assert!(
+            debug.contains("Policy(Custom)"),
+            "expected the SSRF redirect policy on the built client, got: {debug}"
+        );
+        assert!(
+            debug.contains("15s"),
+            "expected the 15s request timeout on the built client, got: {debug}"
+        );
+        assert!(
+            debug.contains("nodus-activitypub/0.1"),
+            "expected the user agent header on the built client, got: {debug}"
+        );
+
+        let default_client = ActivityPub::default();
+        assert_eq!(
+            format!("{default_client:?}"),
+            debug,
+            "Default must construct the same hardened client as try_new"
+        );
+    }
+
+    #[test]
+    fn client_build_failure_is_reported_instead_of_defaulting() {
+        // An invalid user agent makes reqwest fail at build time; the failure must surface as an
+        // error rather than silently substituting an unhardened `reqwest::Client::default()`.
+        let failing = hardened_client_builder().user_agent("bad\nagent");
+        let err = ActivityPub::from_builder(failing)
+            .expect_err("a failed build must not produce a client");
+        assert!(
+            matches!(&err, Error::Transport(message) if message.contains("hardened ActivityPub client")),
+            "expected Transport error naming the hardened client, got: {err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn hardened_client_builder_installs_ssrf_resolver() {
+        // The SSRF resolver rejects forbidden hosts before any lookup, so this request fails
+        // without touching the network.
+        let client = hardened_client_builder()
+            .build()
+            .expect("hardened client must build");
+        let error = client
+            .get("https://localhost/actor")
+            .send()
+            .await
+            .expect_err("SSRF guard must reject localhost");
+        let mut chain = Vec::new();
+        let mut source: Option<&(dyn std::error::Error + 'static)> = Some(&error);
+        while let Some(current) = source {
+            chain.push(current.to_string());
+            source = current.source();
+        }
+        let joined = chain.join(": ");
+        assert!(
+            joined.contains("SSRF protection"),
+            "expected the SSRF resolver error, got: {joined}"
+        );
+    }
 
     #[test]
     fn check_rejects_non_https() {
