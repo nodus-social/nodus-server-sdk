@@ -3,7 +3,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::account::Account;
+use crate::account::{Account, Emoji};
 
 pub type StatusId = String;
 
@@ -38,6 +38,7 @@ pub struct Status {
     pub media_attachments: Vec<serde_json::Value>,
     pub mentions: Vec<Mention>,
     pub tags: Vec<Tag>,
+    pub emojis: Vec<Emoji>,
     pub card: Option<serde_json::Value>,
     pub poll: Option<serde_json::Value>,
     pub application: Option<Application>,
@@ -66,3 +67,6 @@ pub struct Application {
     pub name: String,
     pub website: Option<String>,
 }
+
+#[cfg(test)]
+mod tests;

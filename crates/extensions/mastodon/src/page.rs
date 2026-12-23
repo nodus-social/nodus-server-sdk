@@ -3,6 +3,9 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// RFC 3986 hex digits for percent-encoding a query value.
+const HEX_DIGITS: &[u8; 16] = b"0123456789ABCDEF";
+
 /// Query parameters a Mastodon timeline accepts.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct PageQuery {
@@ -27,9 +30,17 @@ pub struct LinkHeader(String);
 impl LinkHeader {
     #[must_use]
     pub fn next(path: &str, max_id: &str, limit: u32) -> Self {
-        Self(format!(
-            "<{path}?max_id={max_id}&limit={limit}>; rel=\"next\""
-        ))
+        let separator = if path.contains('?') { '&' } else { '?' };
+        let mut header = String::new();
+        header.push('<');
+        header.push_str(path);
+        header.push(separator);
+        header.push_str("max_id=");
+        push_query_value(&mut header, max_id);
+        header.push_str("&limit=");
+        header.push_str(&limit.to_string());
+        header.push_str(">; rel=\"next\"");
+        Self(header)
     }
 
     #[must_use]
@@ -37,6 +48,23 @@ impl LinkHeader {
         &self.0
     }
 }
+
+/// Percent-encodes a query value so `&`, `;`, `>` and CR/LF cannot leave the
+/// parameter or inject Link parameters or header lines.
+fn push_query_value(out: &mut String, value: &str) {
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(byte));
+        } else {
+            out.push('%');
+            out.push(char::from(HEX_DIGITS[usize::from(byte >> 4)]));
+            out.push(char::from(HEX_DIGITS[usize::from(byte & 0x0f)]));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
 
 impl<T: Serialize> Page<T> {
     #[must_use]
