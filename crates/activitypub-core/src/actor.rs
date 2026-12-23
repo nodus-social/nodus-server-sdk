@@ -134,14 +134,18 @@ impl Actor {
         let endpoints = value.get("endpoints").and_then(Value::as_object);
         let shared_inbox = object_id(endpoints.and_then(|map| map.get("sharedInbox")));
         let mut extra = crate::extra_fields(value, ACTOR_KEYS);
-        if let Some(map) = endpoints {
-            let remaining: Map<String, Value> = map
-                .iter()
-                .filter(|(key, _)| key.as_str() != "sharedInbox")
-                .map(|(key, value)| (key.clone(), value.clone()))
-                .collect();
-            if !remaining.is_empty() {
-                extra.insert("endpoints".to_owned(), Value::Object(remaining));
+        if let Some(endpoints_value) = value.get("endpoints") {
+            if let Some(map) = endpoints_value.as_object() {
+                let remaining: Map<String, Value> = map
+                    .iter()
+                    .filter(|(key, _)| key.as_str() != "sharedInbox")
+                    .map(|(key, value)| (key.clone(), value.clone()))
+                    .collect();
+                if !remaining.is_empty() {
+                    extra.insert("endpoints".to_owned(), Value::Object(remaining));
+                }
+            } else {
+                extra.insert("endpoints".to_owned(), endpoints_value.clone());
             }
         }
         Ok(Self {
@@ -699,6 +703,27 @@ mod tests {
             Actor::from_json(&actor.to_json()).expect("round trip"),
             actor
         );
+    }
+
+    #[test]
+    fn actor_non_object_endpoints_survives_round_trip() {
+        for endpoints in [
+            json!("https://a.example/inbox"),
+            json!([{ "sharedInbox": "https://a.example/inbox" }]),
+        ] {
+            let raw = json!({
+                "id": "https://a.example/users/alice",
+                "type": "Person",
+                "preferredUsername": "alice",
+                "endpoints": endpoints
+            });
+            let actor = Actor::from_json(&raw).expect("parse actor");
+            assert_eq!(actor.shared_inbox, None);
+            assert_eq!(actor.extra.get("endpoints"), Some(&endpoints));
+            let serialized = actor.to_json();
+            assert_eq!(serialized["endpoints"], endpoints);
+            assert_eq!(Actor::from_json(&serialized).expect("round trip"), actor);
+        }
     }
 
     #[test]

@@ -1,5 +1,7 @@
 //! A public note, reduced to what a card draws.
 
+use std::fmt;
+
 use serde_json::{Map, Value, json};
 
 use crate::Error;
@@ -100,6 +102,12 @@ impl Mention {
             map.insert("name".to_owned(), json!(name));
         }
         Value::Object(map)
+    }
+}
+
+impl fmt::Display for Mention {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.href)
     }
 }
 
@@ -305,7 +313,7 @@ fn attachments(value: Option<&Value>) -> Vec<Attachment> {
                 description: string(item.get("name")),
                 media_type: string(item.get("mediaType")),
                 blurhash: string(item.get("blurhash")),
-                focal_point: item.get("focalPoint").cloned(),
+                focal_point: item.get("focalPoint").filter(|v| !v.is_null()).cloned(),
                 width: item
                     .get("width")
                     .and_then(Value::as_u64)
@@ -735,6 +743,33 @@ mod tests {
         let serialized = note.to_json();
         assert_eq!(serialized["tag"][0]["name"], "@bob@remote");
         assert_eq!(Note::from_json(&serialized).expect("round trip"), note);
+    }
+
+    #[test]
+    fn attachment_explicit_null_focal_point_is_dropped() {
+        let raw = json!({
+            "id": "https://a.example/notes/media-2",
+            "type": "Note",
+            "attachment": [{
+                "type": "Image",
+                "url": "https://a.example/media/2.png",
+                "focalPoint": null
+            }]
+        });
+        let note = Note::from_json(&raw).expect("parse note");
+        assert_eq!(note.attachments[0].focal_point, None);
+        let serialized = note.to_json();
+        assert!(serialized["attachment"][0].get("focalPoint").is_none());
+        assert_eq!(Note::from_json(&serialized).expect("round trip"), note);
+    }
+
+    #[test]
+    fn mention_displays_its_href() {
+        let mention = Mention {
+            href: "https://remote.example/users/bob".into(),
+            name: Some("@bob@remote".into()),
+        };
+        assert_eq!(mention.to_string(), "https://remote.example/users/bob");
     }
 
     #[test]
