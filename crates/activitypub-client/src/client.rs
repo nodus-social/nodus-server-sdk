@@ -109,7 +109,7 @@ impl ActivityPub {
     /// and the document is what the last hop answered with.
     async fn get_with_final(&self, url: &str) -> Result<(Value, Url), Error> {
         check(url)?;
-        let mut current = Url::parse(url).map_err(|_| Error::Url(url.to_owned()))?;
+        let mut current = Url::parse(url).map_err(|_| Error::Url(redacted_url(url)))?;
         let mut hops = 0;
         loop {
             let response = self.send_get(&current).await?;
@@ -124,8 +124,9 @@ impl ActivityPub {
                 let value = read_json_limited(response, MAX_RESPONSE_BYTES).await?;
                 return Ok((value, current));
             };
-            validate_redirect(&next, hops)
-                .map_err(|reason| Error::Transport(format!("{reason}: {next}")))?;
+            validate_redirect(&next, hops).map_err(|reason| {
+                Error::Transport(format!("{reason}: {}", redacted_url(next.as_str())))
+            })?;
             hops += 1;
             current = next;
         }
@@ -429,7 +430,7 @@ fn is_disallowed_ipv4(v4: Ipv4Addr) -> bool {
 }
 
 /// Whether an IPv6 address belongs to a loopback, unique local, link-local, multicast,
-/// or reserved range (including IPv4-mapped/translated variants).
+/// or reserved range, including transition prefixes that embed an IPv4 address.
 fn is_disallowed_ipv6(v6: Ipv6Addr) -> bool {
     if let Some(v4) = v6.to_ipv4() {
         if is_disallowed_ipv4(v4) {
@@ -458,8 +459,25 @@ fn is_disallowed_ipv6(v6: Ipv6Addr) -> bool {
         || (segments[0] & 0xfe00) == 0xfc00
         // Link-Local Unicast fe80::/10 (RFC 4291)
         || (segments[0] & 0xffc0) == 0xfe80
+        // Site-Local Unicast fec0::/10 (deprecated, RFC 3879)
+        || (segments[0] & 0xffc0) == 0xfec0
         // Documentation 2001:db8::/32 (RFC 3849)
         || (segments[0] == 0x2001 && segments[1] == 0x0db8)
+        // Benchmarking 2001:2::/48 (RFC 5180)
+        || (segments[0] == 0x2001 && segments[1] == 0x0002 && segments[2] == 0)
+        // Teredo 2001::/32 (RFC 4380)
+        || (segments[0] == 0x2001 && segments[1] == 0x0000)
+        // 6to4 2002::/16 embeds an arbitrary IPv4 address (RFC 3056)
+        || segments[0] == 0x2002
+        // Local-Use IPv4/IPv6 Translation 64:ff9b:1::/48 (RFC 8215)
+        || (segments[0] == 0x0064 && segments[1] == 0xff9b && segments[2] == 0x0001)
+        // IPv4-translated ::ffff:0:0:0/96 (RFC 2765)
+        || (segments[0] == 0
+            && segments[1] == 0
+            && segments[2] == 0
+            && segments[3] == 0
+            && segments[4] == 0xffff
+            && segments[5] == 0)
         // Discard prefix 100::/64 (RFC 6666)
         || segments[0] == 0x0100
 }
@@ -495,19 +513,40 @@ fn check_url_host(host: &url::Host<&str>) -> bool {
     }
 }
 
-/// Validate that a URL is an absolute HTTPS URL pointing to a publicly routable destination.
+/// A URL with any userinfo removed, so a rejected URL cannot echo credentials into an error.
+///
+/// Credentials in a URL are never accepted, and the error string may be logged or shown to a
+/// caller, so the password and username must be stripped before the URL is formatted.
+fn redacted_url(url: &str) -> String {
+    if let Ok(mut parsed) = Url::parse(url) {
+        if parsed.set_password(None).is_ok() && parsed.set_username("").is_ok() {
+            return parsed.to_string();
+        }
+    }
+    if url.contains('@') {
+        "<credentials redacted>".to_owned()
+    } else {
+        url.to_owned()
+    }
+}
+
+/// Validate that a URL is an absolute HTTPS URL pointing to a publicly routable destination
+/// without userinfo credentials.
 ///
 /// # Errors
-/// [`Error::Url`] if the URL is not HTTPS, is malformed, lacks a host, or points to a loopback,
-/// private, link-local, unspecified, or local destination.
+/// [`Error::Url`] if the URL is malformed, carries userinfo, is not HTTPS, lacks a host, or
+/// points to a loopback, private, link-local, unspecified, or local destination.
 pub fn check(url: &str) -> Result<(), Error> {
-    let parsed = Url::parse(url).map_err(|_| Error::Url(url.to_owned()))?;
+    let parsed = Url::parse(url).map_err(|_| Error::Url(redacted_url(url)))?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(Error::Url(redacted_url(url)));
+    }
     if parsed.scheme() != "https" {
-        return Err(Error::Url(url.to_owned()));
+        return Err(Error::Url(redacted_url(url)));
     }
     match parsed.host() {
         Some(ref host) if check_url_host(host) => Ok(()),
-        _ => Err(Error::Url(url.to_owned())),
+        _ => Err(Error::Url(redacted_url(url))),
     }
 }
 
@@ -541,7 +580,8 @@ fn redirect_target(
     })?;
     current.join(location).map(Some).map_err(|_| {
         Error::Transport(format!(
-            "redirect Location {location:?} from {current} is not a URL"
+            "redirect Location {:?} from {current} is not a URL",
+            redacted_url(location)
         ))
     })
 }
@@ -553,6 +593,9 @@ pub(crate) fn validate_redirect(url: &Url, previous_count: usize) -> Result<(), 
     }
     if url.scheme() != "https" {
         return Err("redirect to non-https URL is forbidden");
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("redirect to URL with credentials is forbidden");
     }
     match url.host() {
         Some(ref host) if check_url_host(host) => Ok(()),
@@ -828,7 +871,7 @@ mod tests {
             "https://[::ffff:10.0.0.1]/actor",
             "https://[::ffff:169.254.169.254]/actor",
             "https://[::ffff:192.168.1.1]/actor",
-            // IPv4-translated IPv6
+            // NAT64 IPv4/IPv6 translation
             "https://[64:ff9b::127.0.0.1]/actor",
             "https://[64:ff9b::10.0.0.1]/actor",
         ];
@@ -838,6 +881,57 @@ mod tests {
                 "expected check to reject private/loopback URL: {url}"
             );
         }
+    }
+
+    #[test]
+    fn check_rejects_ipv6_transition_and_reserved_ranges() {
+        let bad_ips = [
+            // IPv4-translated ::ffff:0:0:0/96 (RFC 2765)
+            "https://[::ffff:0:127.0.0.1]/actor",
+            "https://[::ffff:0:93.184.216.34]/actor",
+            // Local-use IPv4/IPv6 translation 64:ff9b:1::/48 (RFC 8215)
+            "https://[64:ff9b:1::1]/actor",
+            "https://[64:ff9b:1:ffff::1]/actor",
+            // 6to4 2002::/16 (RFC 3056)
+            "https://[2002:7f00:1::1]/actor",
+            "https://[2002::1]/actor",
+            // Teredo 2001::/32 (RFC 4380)
+            "https://[2001::1]/actor",
+            // Benchmarking 2001:2::/48 (RFC 5180)
+            "https://[2001:2::1]/actor",
+            // Deprecated site-local fec0::/10 (RFC 3879)
+            "https://[fec0::1]/actor",
+            "https://[feff::1]/actor",
+        ];
+        for url in bad_ips {
+            assert!(
+                check(url).is_err(),
+                "expected check to reject transition/reserved IPv6 URL: {url}"
+            );
+        }
+    }
+
+    #[test]
+    fn check_rejects_urls_with_credentials_and_redacts_them() {
+        let bad_urls = [
+            "https://alice:hunter2@example.com/actor",
+            "https://alice@example.com/actor",
+            "https://:hunter2@example.com/actor",
+            "https://alice:@example.com/actor",
+        ];
+        for url in bad_urls {
+            let err = check(url).expect_err("expected check to reject credentialed URL");
+            assert!(matches!(&err, Error::Url(_)), "got {err:?}");
+            let message = err.to_string();
+            assert!(
+                !message.contains("alice") && !message.contains("hunter2"),
+                "credentials must not leak into the error: {message}"
+            );
+        }
+        assert!(
+            check("https://example.com/@alice").is_ok(),
+            "an @ in the path is not userinfo"
+        );
     }
 
     #[test]
@@ -868,6 +962,7 @@ mod tests {
             "https://sub.domain.example.com/inbox",
             "https://93.184.216.34/actor",
             "https://[2606:2800:220:1:248:1893:25c8:1946]/actor",
+            "https://[2001:4860:4860::8888]/actor",
         ];
         for url in good_urls {
             assert!(
@@ -1363,6 +1458,15 @@ mod tests {
 
         // Valid HTTPS redirect
         assert_eq!(validate_redirect(&https_valid, 1), Ok(()));
+    }
+
+    #[test]
+    fn validate_redirect_rejects_urls_with_credentials() {
+        let credentialed = Url::parse("https://alice:hunter2@cdn.example.com/actor").expect("url");
+        assert_eq!(
+            validate_redirect(&credentialed, 0),
+            Err("redirect to URL with credentials is forbidden")
+        );
     }
 
     #[test]

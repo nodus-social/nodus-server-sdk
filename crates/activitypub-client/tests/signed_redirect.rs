@@ -217,6 +217,31 @@ async fn signed_get_refuses_redirects_that_break_the_ssrf_policy() {
 }
 
 #[tokio::test]
+async fn signed_get_refuses_redirect_to_credentialed_url_without_echoing_credentials() {
+    let server = MockServer::start(vec![(
+        "/credentials",
+        Reply::Redirect("https://mallory:hunter2@a.example/users/alice".to_owned()),
+    )])
+    .await;
+    let client = signed_client(&[("a.example", server.addr)]);
+
+    let error = client
+        .actor_url("https://a.example/credentials")
+        .await
+        .expect_err("a redirect carrying userinfo must be refused");
+    assert!(
+        matches!(&error, Error::Transport(message)
+            if message.contains("credentials") && !message.contains("hunter2")),
+        "got {error:?}"
+    );
+    assert_eq!(
+        server.take().len(),
+        1,
+        "the credentialed redirect must not be followed"
+    );
+}
+
+#[tokio::test]
 async fn signed_get_stops_after_ten_redirects() {
     let server = MockServer::start(vec![("/loop", Reply::Redirect("/loop".to_owned()))]).await;
     let client = signed_client(&[("a.example", server.addr)]);
