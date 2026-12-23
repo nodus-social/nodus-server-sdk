@@ -80,15 +80,19 @@ impl SignedRequest<'_> {
         }
     }
 
-    /// Validate envelope fields, parse the HTTP `Signature` header, enforce that
-    /// `(request-target)`, `host`, `date`, and `digest` are signed, and check
-    /// that `Date` falls within `max_clock_skew` of `now`.
+    /// Validate envelope fields, enforce that `Host` matches `expected_host`
+    /// (the local instance authority, compared case-insensitively), parse the
+    /// HTTP `Signature` header, enforce that `(request-target)`, `host`, `date`,
+    /// and `digest` are signed, and check that `Date` falls within
+    /// `max_clock_skew` of `now`.
     pub fn validate_metadata_at(
         &self,
+        expected_host: &str,
         now: DateTime<Utc>,
         max_clock_skew: Duration,
     ) -> Result<HttpSignature, DeliveryError> {
         self.validate_envelope()?;
+        validate_host_authority(self.host, expected_host)?;
 
         let parsed = HttpSignature::parse(self.signature)
             .map_err(|error| DeliveryError::Signature(error.to_string()))?;
@@ -111,37 +115,45 @@ impl SignedRequest<'_> {
         Ok(())
     }
 
-    /// Validate request metadata, required signed headers, `Date` clock skew,
-    /// and `Digest` against the current UTC clock before fetching remote keys.
+    /// Validate request metadata, local `Host` authority, required signed
+    /// headers, `Date` clock skew, and `Digest` against the current UTC clock
+    /// before fetching remote keys.
     #[cfg(feature = "crypto")]
     pub fn validate_request(
         &self,
+        expected_host: &str,
         max_clock_skew: Duration,
     ) -> Result<HttpSignature, DeliveryError> {
-        self.validate_request_at(Utc::now(), max_clock_skew)
+        self.validate_request_at(expected_host, Utc::now(), max_clock_skew)
     }
 
     /// Deterministic variant of [`Self::validate_request`] evaluated at `now`.
     #[cfg(feature = "crypto")]
     pub fn validate_request_at(
         &self,
+        expected_host: &str,
         now: DateTime<Utc>,
         max_clock_skew: Duration,
     ) -> Result<HttpSignature, DeliveryError> {
-        let parsed = self.validate_metadata_at(now, max_clock_skew)?;
+        let parsed = self.validate_metadata_at(expected_host, now, max_clock_skew)?;
         self.validate_digest()?;
         Ok(parsed)
     }
 
-    /// Verify the incoming request's headers, `Digest`, `Date` clock skew, HTTP
-    /// signature, activity payload, and actor-key ownership, returning the
-    /// verified [`Activity`].
+    /// Verify the incoming request's local `Host` authority, headers, `Digest`,
+    /// `Date` clock skew, HTTP signature, activity payload, and actor-key
+    /// ownership, returning the verified [`Activity`].
+    ///
+    /// `expected_host` is the local instance authority (host and optional port);
+    /// a signature captured for another authority is rejected even when its
+    /// `Host` header is validly signed.
     ///
     /// `key_owner` resolves `signature.key_id` to the canonical actor URI that
     /// owns that key (or `None` if the key is unknown or untrusted).
     #[cfg(feature = "crypto")]
     pub fn verify<V, F>(
         &self,
+        expected_host: &str,
         verifier: &V,
         key_owner: F,
         max_clock_skew: Duration,
@@ -150,13 +162,20 @@ impl SignedRequest<'_> {
         V: Verifier + ?Sized,
         F: FnOnce(&str) -> Option<String>,
     {
-        self.verify_at(verifier, key_owner, Utc::now(), max_clock_skew)
+        self.verify_at(
+            expected_host,
+            verifier,
+            key_owner,
+            Utc::now(),
+            max_clock_skew,
+        )
     }
 
     /// Deterministic variant of [`Self::verify`] that checks the `Date` header against `now`.
     #[cfg(feature = "crypto")]
     pub fn verify_at<V, F>(
         &self,
+        expected_host: &str,
         verifier: &V,
         key_owner: F,
         now: DateTime<Utc>,
@@ -167,6 +186,7 @@ impl SignedRequest<'_> {
         F: FnOnce(&str) -> Option<String>,
     {
         self.verify_with_digest_at(
+            expected_host,
             verifier,
             |digest, body| digest_matches(digest, &crate::signature::crypto::body_digest(body)),
             key_owner,
@@ -180,6 +200,7 @@ impl SignedRequest<'_> {
     /// Prefer [`Self::verify`] or [`Self::verify_at`] when the `crypto` feature is enabled.
     pub fn verify_with_digest_at<V, D, F>(
         &self,
+        expected_host: &str,
         verifier: &V,
         digest_matches_fn: D,
         key_owner: F,
@@ -191,7 +212,7 @@ impl SignedRequest<'_> {
         D: FnOnce(&str, &[u8]) -> bool,
         F: FnOnce(&str) -> Option<String>,
     {
-        let parsed = self.validate_metadata_at(now, max_clock_skew)?;
+        let parsed = self.validate_metadata_at(expected_host, now, max_clock_skew)?;
 
         if !digest_matches_fn(self.digest, self.body) {
             return Err(DeliveryError::Signature(
@@ -264,6 +285,22 @@ impl SignedRequest<'_> {
         }
         validate_additional_headers(self.headers)
     }
+}
+
+fn validate_host_authority(host: &str, local_authority: &str) -> Result<(), DeliveryError> {
+    if local_authority.trim().is_empty()
+        || local_authority.bytes().any(|byte| byte.is_ascii_control())
+    {
+        return Err(DeliveryError::Signature(
+            "invalid expected host authority".to_owned(),
+        ));
+    }
+    if !host.eq_ignore_ascii_case(local_authority) {
+        return Err(DeliveryError::Signature(format!(
+            "Host header {host} does not match local authority {local_authority}"
+        )));
+    }
+    Ok(())
 }
 
 fn validate_additional_headers(headers: &[(&str, &str)]) -> Result<(), DeliveryError> {
@@ -451,6 +488,7 @@ mod tests {
 
         let activity = request
             .verify_with_digest_at(
+                "target.example",
                 &StubVerifier,
                 |digest, _| digest == "SHA-256=stub",
                 |key_id| {
@@ -491,6 +529,7 @@ mod tests {
             };
             let err = request
                 .verify_with_digest_at(
+                    "target.example",
                     &StubVerifier,
                     |_, _| true,
                     |_| Some("https://example.social/users/alice".to_owned()),
@@ -519,6 +558,7 @@ mod tests {
         };
         let err = request
             .verify_with_digest_at(
+                "target.example",
                 &StubVerifier,
                 |_, _| true,
                 |_| Some("https://example.social/users/alice".to_owned()),
@@ -552,6 +592,7 @@ mod tests {
             };
             let err = request
                 .verify_with_digest_at(
+                    "target.example",
                     &StubVerifier,
                     |_, _| true,
                     |_| Some("https://example.social/users/alice".to_owned()),
@@ -582,6 +623,7 @@ mod tests {
             };
             request
                 .verify_with_digest_at(
+                    "target.example",
                     &StubVerifier,
                     |_, _| true,
                     |_| Some("https://example.social/users/alice".to_owned()),
@@ -609,6 +651,7 @@ mod tests {
 
         let err = request
             .verify_with_digest_at(
+                "target.example",
                 &StubVerifier,
                 |_, _| true,
                 |_| Some("https://attacker.example/users/mallory".to_owned()),
@@ -621,6 +664,7 @@ mod tests {
         // Prefix confusion must also fail.
         let err = request
             .verify_with_digest_at(
+                "target.example",
                 &StubVerifier,
                 |_, _| true,
                 |_| Some("https://victim.example/users/alice.evil".to_owned()),
@@ -633,6 +677,7 @@ mod tests {
         // Unknown key owner must fail.
         let err = request
             .verify_with_digest_at(
+                "target.example",
                 &StubVerifier,
                 |_, _| true,
                 |_| None,
@@ -660,6 +705,7 @@ mod tests {
         };
         assert!(matches!(
             request.verify_with_digest_at(
+                "target.example",
                 &StubVerifier,
                 |_, _| true,
                 |_| Some("https://example.social/users/alice".to_owned()),
@@ -676,6 +722,7 @@ mod tests {
         };
         assert!(matches!(
             request_extra.verify_with_digest_at(
+                "target.example",
                 &StubVerifier,
                 |_, _| true,
                 |_| Some("https://example.social/users/alice".to_owned()),
@@ -692,6 +739,7 @@ mod tests {
         };
         assert!(matches!(
             injected.verify_with_digest_at(
+                "target.example",
                 &StubVerifier,
                 |_, _| true,
                 |_| Some("https://example.social/users/alice".to_owned()),
@@ -722,6 +770,7 @@ mod tests {
         );
         request
             .verify_with_digest_at(
+                "target.example",
                 &StubVerifier,
                 |_, _| true,
                 |_| Some("https://example.social/users/alice".to_owned()),
@@ -741,13 +790,59 @@ mod tests {
         for headers in invalid_cases {
             let invalid = SignedRequest { headers, ..request };
             let err = invalid
-                .validate_metadata_at(fixed_now(), DEFAULT_MAX_CLOCK_SKEW)
+                .validate_metadata_at("target.example", fixed_now(), DEFAULT_MAX_CLOCK_SKEW)
                 .unwrap_err();
             assert!(
                 matches!(err, DeliveryError::Signature(_)),
                 "headers={headers:?} should be rejected, got {err:?}"
             );
         }
+    }
+
+    #[test]
+    fn rejects_host_outside_local_authority() {
+        let body = sample_activity_bytes("https://example.social/users/alice");
+        let sig = r#"keyId="https://example.social/users/alice#main-key",headers="(request-target) host date digest",signature="valid-sig""#;
+        let request = SignedRequest {
+            method: "POST",
+            path: "/inbox",
+            host: "other.example",
+            date: "Thu, 12 Nov 2026 03:00:00 GMT",
+            digest: "SHA-256=stub",
+            signature: sig,
+            headers: &[],
+            body: &body,
+        };
+
+        let err = request
+            .verify_with_digest_at(
+                "local.example",
+                &StubVerifier,
+                |_, _| true,
+                |_| Some("https://example.social/users/alice".to_owned()),
+                fixed_now(),
+                DEFAULT_MAX_CLOCK_SKEW,
+            )
+            .unwrap_err();
+        assert!(matches!(err, DeliveryError::Signature(_)));
+
+        for bad_expected in ["", "   ", "local.example\n"] {
+            let err = request
+                .validate_metadata_at(bad_expected, fixed_now(), DEFAULT_MAX_CLOCK_SKEW)
+                .unwrap_err();
+            assert!(
+                matches!(err, DeliveryError::Signature(_)),
+                "expected_host={bad_expected:?} should be rejected, got {err:?}"
+            );
+        }
+
+        let local = SignedRequest {
+            host: "Local.Example:8443",
+            ..request
+        };
+        local
+            .validate_metadata_at("local.example:8443", fixed_now(), DEFAULT_MAX_CLOCK_SKEW)
+            .expect("host authority comparison is case-insensitive");
     }
 
     #[cfg(feature = "crypto")]
@@ -869,6 +964,7 @@ TwIDAQAB
 
             let activity = request
                 .verify_at(
+                    "local.example",
                     &verifier,
                     |kid| (kid == key_id).then(|| actor.to_owned()),
                     fixed_now(),
@@ -893,6 +989,7 @@ TwIDAQAB
             reordered.signature = &reordered_sig;
             reordered
                 .verify_at(
+                    "local.example",
                     &verifier,
                     |kid| (kid == key_id).then(|| actor.to_owned()),
                     fixed_now(),
@@ -931,6 +1028,7 @@ TwIDAQAB
 
             request
                 .verify_at(
+                    "local.example",
                     &verifier,
                     |kid| (kid == key_id).then(|| actor.to_owned()),
                     fixed_now(),
@@ -944,6 +1042,7 @@ TwIDAQAB
             };
             assert!(matches!(
                 tampered.verify_at(
+                    "local.example",
                     &verifier,
                     |kid| (kid == key_id).then(|| actor.to_owned()),
                     fixed_now(),
@@ -1005,6 +1104,7 @@ TwIDAQAB
 
             let activity = request
                 .verify_at(
+                    "local.example",
                     &verifier,
                     |kid| (kid == key_id).then(|| actor.to_owned()),
                     fixed_now(),
@@ -1023,6 +1123,7 @@ TwIDAQAB
             };
             assert!(matches!(
                 tampered.verify_at(
+                    "local.example",
                     &verifier,
                     |kid| (kid == key_id).then(|| actor.to_owned()),
                     fixed_now(),
@@ -1062,6 +1163,7 @@ TwIDAQAB
 
             let activity = request
                 .verify(
+                    "local.example",
                     &verifier,
                     |kid| (kid == key_id).then(|| actor.to_owned()),
                     DEFAULT_MAX_CLOCK_SKEW,
@@ -1106,6 +1208,7 @@ TwIDAQAB
             };
             let err = tampered
                 .verify_at(
+                    "local.example",
                     &verifier,
                     |_| Some(actor.to_owned()),
                     fixed_now(),
@@ -1114,7 +1217,7 @@ TwIDAQAB
                 .unwrap_err();
             assert!(matches!(err, DeliveryError::Signature(_)));
             assert!(matches!(
-                tampered.validate_request_at(fixed_now(), DEFAULT_MAX_CLOCK_SKEW),
+                tampered.validate_request_at("local.example", fixed_now(), DEFAULT_MAX_CLOCK_SKEW),
                 Err(DeliveryError::Signature(_))
             ));
 
@@ -1134,6 +1237,7 @@ TwIDAQAB
             weak_req.signature = &weak_sig;
             let err = weak_req
                 .verify_at(
+                    "local.example",
                     &verifier,
                     |_| Some(actor.to_owned()),
                     fixed_now(),
@@ -1158,6 +1262,7 @@ TwIDAQAB
             multi_req.signature = &multi_sig;
             assert!(matches!(
                 multi_req.verify_at(
+                    "local.example",
                     &verifier,
                     |_| Some(actor.to_owned()),
                     fixed_now(),
@@ -1202,6 +1307,7 @@ TwIDAQAB
             };
             assert!(matches!(
                 wrong_path.verify_at(
+                    "local.example",
                     &verifier,
                     |_| Some(actor.to_owned()),
                     fixed_now(),
@@ -1217,6 +1323,7 @@ TwIDAQAB
             };
             assert!(matches!(
                 wrong_host.verify_at(
+                    "local.example",
                     &verifier,
                     |_| Some(actor.to_owned()),
                     fixed_now(),
@@ -1232,6 +1339,7 @@ TwIDAQAB
             };
             assert!(matches!(
                 wrong_method.verify_at(
+                    "local.example",
                     &verifier,
                     |_| Some(actor.to_owned()),
                     fixed_now(),
@@ -1239,6 +1347,56 @@ TwIDAQAB
                 ),
                 Err(DeliveryError::Signature(_))
             ));
+        }
+
+        #[test]
+        fn verify_at_rejects_cross_host_replay_against_local_authority() {
+            let signer = RsaSigner::from_private_key_pem(ALICE_PRIVATE_KEY_PKCS8).expect("signer");
+            let verifier =
+                RsaVerifier::from_public_key_pem(ALICE_PUBLIC_KEY_SPKI).expect("verifier");
+            let actor = "https://remote.example/users/alice";
+            let key_id = "https://remote.example/users/alice#main-key";
+            let body = sample_activity_bytes(actor);
+            let digest = body_digest(&body);
+            let date = "Thu, 12 Nov 2026 03:00:00 GMT";
+            let mut request = SignedRequest {
+                method: "POST",
+                path: "/inbox",
+                host: "proxy.example",
+                date,
+                digest: &digest,
+                signature: "",
+                headers: &[],
+                body: &body,
+            };
+            let signature = sign_request(
+                &signer,
+                key_id,
+                &request,
+                "(request-target) host date digest",
+            );
+            request.signature = &signature;
+
+            let err = request
+                .verify_at(
+                    "local.example",
+                    &verifier,
+                    |kid| (kid == key_id).then(|| actor.to_owned()),
+                    fixed_now(),
+                    DEFAULT_MAX_CLOCK_SKEW,
+                )
+                .unwrap_err();
+            assert!(matches!(err, DeliveryError::Signature(_)));
+
+            request
+                .verify_at(
+                    "PROXY.EXAMPLE",
+                    &verifier,
+                    |kid| (kid == key_id).then(|| actor.to_owned()),
+                    fixed_now(),
+                    DEFAULT_MAX_CLOCK_SKEW,
+                )
+                .expect("host authority comparison is case-insensitive");
         }
 
         #[test]
@@ -1271,6 +1429,7 @@ TwIDAQAB
 
             let err = request
                 .verify_at(
+                    "local.example",
                     &verifier,
                     |kid| (kid == signer_key_id).then(|| signer_actor.to_owned()),
                     fixed_now(),
@@ -1308,6 +1467,7 @@ TwIDAQAB
             request.signature = &signature;
             let err = request
                 .verify_at(
+                    "local.example",
                     &verifier,
                     |_| Some("https://remote.example/users/alice".to_owned()),
                     fixed_now(),
@@ -1332,6 +1492,7 @@ TwIDAQAB
                     request: &SignedRequest<'_>,
                 ) -> impl Future<Output = Result<Activity, DeliveryError>> + Send {
                     std::future::ready(request.verify_at(
+                        "local.example",
                         &self.verifier,
                         |kid| (kid == self.key_id).then(|| self.actor.clone()),
                         self.now,

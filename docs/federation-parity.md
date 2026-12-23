@@ -304,8 +304,12 @@ Still open:
   `ingest_activity`'s catch-all;
 - no live authorized-fetch peer has confirmed our `Signature`: the request is signed, the
   acceptance is not;
-- `server-sdk/crates/federation` is dead code: the server uses
-  `nodus-backend/crates/federation`.
+- `server-sdk/crates/federation` is not yet the verifier the server uses:
+  `nodus-backend/crates/federation` duplicates it. `nodus-federation` now validates the
+  local `Host` authority during verification and accepts PKCS#1 private keys, but
+  consolidating the backend copy is still open; until then the two differ on clock
+  skew (5 min vs 12 min), body-less `GET` `Digest`, and the default signed `headers`
+  list when `headers` is omitted.
 
 ## Poll voting
 

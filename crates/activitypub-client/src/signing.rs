@@ -41,6 +41,21 @@ impl HttpSigner {
         })
     }
 
+    /// Build a signer from a PKCS#8 (`BEGIN PRIVATE KEY`) or PKCS#1
+    /// (`BEGIN RSA PRIVATE KEY`) PEM private key and the key id it signs as.
+    ///
+    /// # Errors
+    /// [`SignatureError::Crypto`] when the PEM is not a valid RSA private key.
+    pub fn from_private_key_pem(
+        key_id: impl Into<String>,
+        pem: &str,
+    ) -> Result<Self, SignatureError> {
+        Ok(Self {
+            key_id: key_id.into(),
+            key: Arc::new(RsaSigner::from_private_key_pem(pem)?),
+        })
+    }
+
     /// The `keyId` this signer names in the `Signature` header.
     #[must_use]
     pub fn key_id(&self) -> &str {
@@ -178,6 +193,36 @@ oVmlDOVdsJ72O3ici71/2PSymBdtxU1yBpJO2V+RobnrNM/DjpvOGwrQd2sB2XOd
 -----END PRIVATE KEY-----
 ";
 
+    const PRIVATE_KEY_PKCS1: &str = "\
+-----BEGIN RSA PRIVATE KEY-----
+MIIEowIBAAKCAQEAr3hs6l/6aW86iWNI4rqotRitk6EI9WMdR3q7b6ECxQTf03Fd
+RfLD3m5oOoDB27mGUCYWfoCyfIMPSGT9dJ/sCkvFIFiucpZUMf16F+nUC1XnZ/6n
+06sdXoInxnBGuqHajjzlYhqnKocuEZH451fgw0DGv+PNISIl1q9HB5qjPImnh2Hu
+opVq+xbjH0iSZcS31nnQF1GnMQY7DgYF+sLQTaWLUMsgqmhCvSoDwro/cFMeWyEU
+E0tKvmtBLn0ng8ckPN+CsZnOUxq+3qKMivqOMAqH5PHGGzifV6NyWWkn/s4fXFUm
+SayMr64BoKdpR8YlbcOnIBBVrvwrPLlm/+DMTwIDAQABAoIBAB7gReoH8XxUAizi
+t5SN29nh+ckccQMc6a4GPq0p297nOKtwK0V/rk+ZheWlenc7chLwYMzpwH6AYVQP
+0TmQWmyFYK6MbEXlhfM18yH6F0HXX9zAxq9MUOKsbGtSnl+A04Br3sEgh4HIP6b/
+1JiAsiApac+iOho2dAoO1aTU5RxlocTzZXQUfjiCD3+4rwIzB8jPWBMIjw2c55EO
+mXcoiJWoIROBCvhCGP46KOdjLXKwEYLS60/BL0NwcHOtP9BJwpkp1TM4IHGVP1/2
+Xx+ERAFLznP1k/KLfZTgfWXP5PXwA+uCDKWCRjtFnpXKmtWH09KF+5x2Lszn/9NY
+y25222ECgYEA4ZgPENPUXkiW/rmzAirHl9QIIuDYobzPkch53sYuJz7P/yp8grf9
+N4vZGUiYNIKCPpBJTv/q5rrOEOsKUoUt6MfI3f6lhTpXmwz2VTz/61GDkRr4OPeI
+0O0zkDM84CO96gE4eL6pg1Kz8QuqGYTsmed3yNyECHShv6DkT9Bca+UCgYEAxx7k
+hydrIeW6liCslwD1n0IhYpIvc5ohaaZgUg4WZcpbNtMOzmahARAJRsp97axtmGy1
+iSrlhK1mOdnU9p0+JuFpFS5DUmHkmEsExC68fUYRZzXcmxPkueVJB2R6txOxmVnp
++MNr6S8//r867CDqNW2/nIARPwpuBzHLtIydHCMCgYBk5+EFQ9rf+VQgx+s78uqo
+DN0+zJfZcFzf9m4cqUSHpV7f4Z8j0SxgJhuLZZ8/DYk4ds1zmqD1Z2U4yAkr9Aoe
+7w33zik3OGtrHRcp9Uj7dtCEnS2ePYpi+VZxD5oRH6uY+cbKq22jIeD+1prVI1G5
+XYGExK4CIjkfP9YfpTFRyQKBgCEJ1S0/sxzquyzRuxFLDXYhSNzMGKd7uXOIMY8r
+2zeEfeH43woMKUa93GwsiPx4ka6qyuw5e9+pzb5nkFhi+r8Ew6TKCk2PBJjoSaAr
+iQbYK2cOns30XQ0jKBzb5SifUeZ57sJh2nPUbS/dlu86/uFillpnPXVSS7NR5dTN
+R/w1AoGBAM0Z0qSsuc53cd9EBax0sZpxwjqfSGyFwPldq+Gt2ACUXKu4n641UA34
+CTD0X1Ihb34Vj/sn6fVpU787BPC1PKFZpQzlXbCe9jt4nIu9f9j0spgXbcVNcgaS
+TtlfkaG56zTPw46bzhsK0HdrAdlznfIBXqZBpLfhnik8nZqouLIn
+-----END RSA PRIVATE KEY-----
+";
+
     const PUBLIC_KEY: &str = "\
 -----BEGIN PUBLIC KEY-----
 MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAr3hs6l/6aW86iWNI4rqo
@@ -206,6 +251,48 @@ TwIDAQAB
 
     fn signature_of(signed: &SignedHeaders) -> HttpSignature {
         HttpSignature::parse(&signed.signature).expect("signature")
+    }
+
+    #[test]
+    fn pkcs1_private_key_signs_a_verifiable_request() {
+        let pkcs1_signer =
+            HttpSigner::from_private_key_pem(KEY_ID, PRIVATE_KEY_PKCS1).expect("signer");
+        let headers = pkcs1_signer
+            .sign("POST", &inbox(), Some(b"body"), date())
+            .expect("sign");
+        let signature = signature_of(&headers);
+        let message = signature
+            .signing_string(|name| match name {
+                "(request-target)" => Some("post /inbox".to_owned()),
+                "host" => Some("example.social".to_owned()),
+                "date" => Some("Thu, 12 Nov 2026 03:00:00 GMT".to_owned()),
+                "digest" => headers.digest.clone(),
+                _ => None,
+            })
+            .expect("signing string");
+
+        RsaVerifier::from_public_key_pem(PUBLIC_KEY)
+            .expect("verifier")
+            .verify(
+                KEY_ID,
+                "rsa-sha256",
+                message.as_bytes(),
+                &signature.signature,
+            )
+            .expect("pkcs1-signed request must verify");
+    }
+
+    #[test]
+    fn private_key_loader_accepts_pkcs8_and_rejects_invalid_pem() {
+        let pkcs8 = HttpSigner::from_private_key_pem(KEY_ID, PRIVATE_KEY).expect("pkcs8 signer");
+        let loaded = pkcs8
+            .sign("POST", &inbox(), Some(b"body"), date())
+            .expect("sign with loaded pkcs8");
+        let direct = signer()
+            .sign("POST", &inbox(), Some(b"body"), date())
+            .expect("sign with pkcs8 builder");
+        assert_eq!(loaded, direct);
+        assert!(HttpSigner::from_private_key_pem(KEY_ID, "not a pem").is_err());
     }
 
     #[test]

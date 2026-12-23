@@ -357,7 +357,7 @@ pub trait Verifier: Send + Sync {
 #[cfg(feature = "crypto")]
 pub mod crypto {
     use base64::Engine as _;
-    use rsa::pkcs1::DecodeRsaPublicKey;
+    use rsa::pkcs1::{DecodeRsaPrivateKey, DecodeRsaPublicKey};
     use rsa::pkcs1v15::{Signature, SigningKey, VerifyingKey};
     use rsa::pkcs8::{DecodePrivateKey, DecodePublicKey};
     use rsa::signature::{SignatureEncoding, Signer as _, Verifier as _};
@@ -372,16 +372,32 @@ pub mod crypto {
     }
 
     impl RsaSigner {
-        /// Parse a PKCS#8 PEM private key.
+        /// Parse a PKCS#8 (`BEGIN PRIVATE KEY`) PEM private key.
         ///
         /// # Errors
         /// [`SignatureError::Crypto`] when the PEM or key is invalid.
         pub fn from_pkcs8_pem(pem: &str) -> Result<Self, SignatureError> {
             let key = rsa::RsaPrivateKey::from_pkcs8_pem(pem)
                 .map_err(|error| SignatureError::Crypto(error.to_string()))?;
-            Ok(Self {
+            Ok(Self::from_key(key))
+        }
+
+        /// Parse a PKCS#8 (`BEGIN PRIVATE KEY`) or PKCS#1 (`BEGIN RSA PRIVATE KEY`)
+        /// PEM private key.
+        ///
+        /// # Errors
+        /// [`SignatureError::Crypto`] when the PEM or key is invalid.
+        pub fn from_private_key_pem(pem: &str) -> Result<Self, SignatureError> {
+            let key = rsa::RsaPrivateKey::from_pkcs8_pem(pem)
+                .or_else(|_| rsa::RsaPrivateKey::from_pkcs1_pem(pem))
+                .map_err(|error| SignatureError::Crypto(error.to_string()))?;
+            Ok(Self::from_key(key))
+        }
+
+        fn from_key(key: rsa::RsaPrivateKey) -> Self {
+            Self {
                 key: SigningKey::new(key),
-            })
+            }
         }
     }
 
@@ -459,6 +475,94 @@ pub mod crypto {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "crypto")]
+    const TEST_PRIVATE_KEY_PKCS8: &str = "\
+-----BEGIN PRIVATE KEY-----
+MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCveGzqX/ppbzqJ
+Y0jiuqi1GK2ToQj1Yx1HertvoQLFBN/TcV1F8sPebmg6gMHbuYZQJhZ+gLJ8gw9I
+ZP10n+wKS8UgWK5yllQx/XoX6dQLVedn/qfTqx1egifGcEa6odqOPOViGqcqhy4R
+kfjnV+DDQMa/480hIiXWr0cHmqM8iaeHYe6ilWr7FuMfSJJlxLfWedAXUacxBjsO
+BgX6wtBNpYtQyyCqaEK9KgPCuj9wUx5bIRQTS0q+a0EufSeDxyQ834Kxmc5TGr7e
+ooyK+o4wCofk8cYbOJ9Xo3JZaSf+zh9cVSZJrIyvrgGgp2lHxiVtw6cgEFWu/Cs8
+uWb/4MxPAgMBAAECggEAHuBF6gfxfFQCLOK3lI3b2eH5yRxxAxzprgY+rSnb3uc4
+q3ArRX+uT5mF5aV6dztyEvBgzOnAfoBhVA/ROZBabIVgroxsReWF8zXzIfoXQddf
+3MDGr0xQ4qxsa1KeX4DTgGvewSCHgcg/pv/UmICyIClpz6I6GjZ0Cg7VpNTlHGWh
+xPNldBR+OIIPf7ivAjMHyM9YEwiPDZznkQ6ZdyiIlaghE4EK+EIY/joo52MtcrAR
+gtLrT8EvQ3Bwc60/0EnCmSnVMzggcZU/X/ZfH4REAUvOc/WT8ot9lOB9Zc/k9fAD
+64IMpYJGO0Welcqa1YfT0oX7nHYuzOf/01jLbnbbYQKBgQDhmA8Q09ReSJb+ubMC
+KseX1Agi4NihvM+RyHnexi4nPs//KnyCt/03i9kZSJg0goI+kElO/+rmus4Q6wpS
+hS3ox8jd/qWFOlebDPZVPP/rUYORGvg494jQ7TOQMzzgI73qATh4vqmDUrPxC6oZ
+hOyZ53fI3IQIdKG/oORP0Fxr5QKBgQDHHuSHJ2sh5bqWIKyXAPWfQiFiki9zmiFp
+pmBSDhZlyls20w7OZqEBEAlGyn3trG2YbLWJKuWErWY52dT2nT4m4WkVLkNSYeSY
+SwTELrx9RhFnNdybE+S55UkHZHq3E7GZWen4w2vpLz/+vzrsIOo1bb+cgBE/Cm4H
+Mcu0jJ0cIwKBgGTn4QVD2t/5VCDH6zvy6qgM3T7Ml9lwXN/2bhypRIelXt/hnyPR
+LGAmG4tlnz8NiTh2zXOaoPVnZTjICSv0Ch7vDffOKTc4a2sdFyn1SPt20ISdLZ49
+imL5VnEPmhEfq5j5xsqrbaMh4P7WmtUjUbldgYTErgIiOR8/1h+lMVHJAoGAIQnV
+LT+zHOq7LNG7EUsNdiFI3MwYp3u5c4gxjyvbN4R94fjfCgwpRr3cbCyI/HiRrqrK
+7Dl736nNvmeQWGL6vwTDpMoKTY8EmOhJoCuJBtgrZw6ezfRdDSMoHNvlKJ9R5nnu
+wmHac9RtL92W7zr+4WKWWmc9dVJLs1Hl1M1H/DUCgYEAzRnSpKy5zndx30QFrHSx
+mnHCOp9IbIXA+V2r4a3YAJRcq7ifrjVQDfgJMPRfUiFvfhWP+yfp9WlTvzsE8LU8
+oVmlDOVdsJ72O3ici71/2PSymBdtxU1yBpJO2V+RobnrNM/DjpvOGwrQd2sB2XOd
+8gFepkGkt+GeKTydmqi4sic=
+-----END PRIVATE KEY-----
+";
+
+    #[cfg(feature = "crypto")]
+    const TEST_PRIVATE_KEY_PKCS1: &str = "\
+-----BEGIN RSA PRIVATE KEY-----
+MIIEowIBAAKCAQEAr3hs6l/6aW86iWNI4rqotRitk6EI9WMdR3q7b6ECxQTf03Fd
+RfLD3m5oOoDB27mGUCYWfoCyfIMPSGT9dJ/sCkvFIFiucpZUMf16F+nUC1XnZ/6n
+06sdXoInxnBGuqHajjzlYhqnKocuEZH451fgw0DGv+PNISIl1q9HB5qjPImnh2Hu
+opVq+xbjH0iSZcS31nnQF1GnMQY7DgYF+sLQTaWLUMsgqmhCvSoDwro/cFMeWyEU
+E0tKvmtBLn0ng8ckPN+CsZnOUxq+3qKMivqOMAqH5PHGGzifV6NyWWkn/s4fXFUm
+SayMr64BoKdpR8YlbcOnIBBVrvwrPLlm/+DMTwIDAQABAoIBAB7gReoH8XxUAizi
+t5SN29nh+ckccQMc6a4GPq0p297nOKtwK0V/rk+ZheWlenc7chLwYMzpwH6AYVQP
+0TmQWmyFYK6MbEXlhfM18yH6F0HXX9zAxq9MUOKsbGtSnl+A04Br3sEgh4HIP6b/
+1JiAsiApac+iOho2dAoO1aTU5RxlocTzZXQUfjiCD3+4rwIzB8jPWBMIjw2c55EO
+mXcoiJWoIROBCvhCGP46KOdjLXKwEYLS60/BL0NwcHOtP9BJwpkp1TM4IHGVP1/2
+Xx+ERAFLznP1k/KLfZTgfWXP5PXwA+uCDKWCRjtFnpXKmtWH09KF+5x2Lszn/9NY
+y25222ECgYEA4ZgPENPUXkiW/rmzAirHl9QIIuDYobzPkch53sYuJz7P/yp8grf9
+N4vZGUiYNIKCPpBJTv/q5rrOEOsKUoUt6MfI3f6lhTpXmwz2VTz/61GDkRr4OPeI
+0O0zkDM84CO96gE4eL6pg1Kz8QuqGYTsmed3yNyECHShv6DkT9Bca+UCgYEAxx7k
+hydrIeW6liCslwD1n0IhYpIvc5ohaaZgUg4WZcpbNtMOzmahARAJRsp97axtmGy1
+iSrlhK1mOdnU9p0+JuFpFS5DUmHkmEsExC68fUYRZzXcmxPkueVJB2R6txOxmVnp
++MNr6S8//r867CDqNW2/nIARPwpuBzHLtIydHCMCgYBk5+EFQ9rf+VQgx+s78uqo
+DN0+zJfZcFzf9m4cqUSHpV7f4Z8j0SxgJhuLZZ8/DYk4ds1zmqD1Z2U4yAkr9Aoe
+7w33zik3OGtrHRcp9Uj7dtCEnS2ePYpi+VZxD5oRH6uY+cbKq22jIeD+1prVI1G5
+XYGExK4CIjkfP9YfpTFRyQKBgCEJ1S0/sxzquyzRuxFLDXYhSNzMGKd7uXOIMY8r
+2zeEfeH43woMKUa93GwsiPx4ka6qyuw5e9+pzb5nkFhi+r8Ew6TKCk2PBJjoSaAr
+iQbYK2cOns30XQ0jKBzb5SifUeZ57sJh2nPUbS/dlu86/uFillpnPXVSS7NR5dTN
+R/w1AoGBAM0Z0qSsuc53cd9EBax0sZpxwjqfSGyFwPldq+Gt2ACUXKu4n641UA34
+CTD0X1Ihb34Vj/sn6fVpU787BPC1PKFZpQzlXbCe9jt4nIu9f9j0spgXbcVNcgaS
+TtlfkaG56zTPw46bzhsK0HdrAdlznfIBXqZBpLfhnik8nZqouLIn
+-----END RSA PRIVATE KEY-----
+";
+
+    #[cfg(feature = "crypto")]
+    const TEST_PUBLIC_KEY_SPKI: &str = "\
+-----BEGIN PUBLIC KEY-----
+MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAr3hs6l/6aW86iWNI4rqo
+tRitk6EI9WMdR3q7b6ECxQTf03FdRfLD3m5oOoDB27mGUCYWfoCyfIMPSGT9dJ/s
+CkvFIFiucpZUMf16F+nUC1XnZ/6n06sdXoInxnBGuqHajjzlYhqnKocuEZH451fg
+w0DGv+PNISIl1q9HB5qjPImnh2HuopVq+xbjH0iSZcS31nnQF1GnMQY7DgYF+sLQ
+TaWLUMsgqmhCvSoDwro/cFMeWyEUE0tKvmtBLn0ng8ckPN+CsZnOUxq+3qKMivqO
+MAqH5PHGGzifV6NyWWkn/s4fXFUmSayMr64BoKdpR8YlbcOnIBBVrvwrPLlm/+DM
+TwIDAQAB
+-----END PUBLIC KEY-----
+";
+
+    #[cfg(feature = "crypto")]
+    const TEST_PUBLIC_KEY_PKCS1: &str = "\
+-----BEGIN RSA PUBLIC KEY-----
+MIIBCgKCAQEAr3hs6l/6aW86iWNI4rqotRitk6EI9WMdR3q7b6ECxQTf03FdRfLD
+3m5oOoDB27mGUCYWfoCyfIMPSGT9dJ/sCkvFIFiucpZUMf16F+nUC1XnZ/6n06sd
+XoInxnBGuqHajjzlYhqnKocuEZH451fgw0DGv+PNISIl1q9HB5qjPImnh2HuopVq
++xbjH0iSZcS31nnQF1GnMQY7DgYF+sLQTaWLUMsgqmhCvSoDwro/cFMeWyEUE0tK
+vmtBLn0ng8ckPN+CsZnOUxq+3qKMivqOMAqH5PHGGzifV6NyWWkn/s4fXFUmSayM
+r64BoKdpR8YlbcOnIBBVrvwrPLlm/+DMTwIDAQAB
+-----END RSA PUBLIC KEY-----
+";
 
     #[test]
     fn parses_a_mastodon_signature_header() {
@@ -684,62 +788,8 @@ mod tests {
 
     #[cfg(feature = "crypto")]
     #[test]
-    fn verifies_spki_and_pkcs1_public_keys() {
+    fn signs_and_verifies_spki_and_pkcs1_keys() {
         use super::crypto::{RsaSigner, RsaVerifier};
-
-        const TEST_PRIVATE_KEY_PKCS8: &str = "\
------BEGIN PRIVATE KEY-----
-MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCveGzqX/ppbzqJ
-Y0jiuqi1GK2ToQj1Yx1HertvoQLFBN/TcV1F8sPebmg6gMHbuYZQJhZ+gLJ8gw9I
-ZP10n+wKS8UgWK5yllQx/XoX6dQLVedn/qfTqx1egifGcEa6odqOPOViGqcqhy4R
-kfjnV+DDQMa/480hIiXWr0cHmqM8iaeHYe6ilWr7FuMfSJJlxLfWedAXUacxBjsO
-BgX6wtBNpYtQyyCqaEK9KgPCuj9wUx5bIRQTS0q+a0EufSeDxyQ834Kxmc5TGr7e
-ooyK+o4wCofk8cYbOJ9Xo3JZaSf+zh9cVSZJrIyvrgGgp2lHxiVtw6cgEFWu/Cs8
-uWb/4MxPAgMBAAECggEAHuBF6gfxfFQCLOK3lI3b2eH5yRxxAxzprgY+rSnb3uc4
-q3ArRX+uT5mF5aV6dztyEvBgzOnAfoBhVA/ROZBabIVgroxsReWF8zXzIfoXQddf
-3MDGr0xQ4qxsa1KeX4DTgGvewSCHgcg/pv/UmICyIClpz6I6GjZ0Cg7VpNTlHGWh
-xPNldBR+OIIPf7ivAjMHyM9YEwiPDZznkQ6ZdyiIlaghE4EK+EIY/joo52MtcrAR
-gtLrT8EvQ3Bwc60/0EnCmSnVMzggcZU/X/ZfH4REAUvOc/WT8ot9lOB9Zc/k9fAD
-64IMpYJGO0Welcqa1YfT0oX7nHYuzOf/01jLbnbbYQKBgQDhmA8Q09ReSJb+ubMC
-KseX1Agi4NihvM+RyHnexi4nPs//KnyCt/03i9kZSJg0goI+kElO/+rmus4Q6wpS
-hS3ox8jd/qWFOlebDPZVPP/rUYORGvg494jQ7TOQMzzgI73qATh4vqmDUrPxC6oZ
-hOyZ53fI3IQIdKG/oORP0Fxr5QKBgQDHHuSHJ2sh5bqWIKyXAPWfQiFiki9zmiFp
-pmBSDhZlyls20w7OZqEBEAlGyn3trG2YbLWJKuWErWY52dT2nT4m4WkVLkNSYeSY
-SwTELrx9RhFnNdybE+S55UkHZHq3E7GZWen4w2vpLz/+vzrsIOo1bb+cgBE/Cm4H
-Mcu0jJ0cIwKBgGTn4QVD2t/5VCDH6zvy6qgM3T7Ml9lwXN/2bhypRIelXt/hnyPR
-LGAmG4tlnz8NiTh2zXOaoPVnZTjICSv0Ch7vDffOKTc4a2sdFyn1SPt20ISdLZ49
-imL5VnEPmhEfq5j5xsqrbaMh4P7WmtUjUbldgYTErgIiOR8/1h+lMVHJAoGAIQnV
-LT+zHOq7LNG7EUsNdiFI3MwYp3u5c4gxjyvbN4R94fjfCgwpRr3cbCyI/HiRrqrK
-7Dl736nNvmeQWGL6vwTDpMoKTY8EmOhJoCuJBtgrZw6ezfRdDSMoHNvlKJ9R5nnu
-wmHac9RtL92W7zr+4WKWWmc9dVJLs1Hl1M1H/DUCgYEAzRnSpKy5zndx30QFrHSx
-mnHCOp9IbIXA+V2r4a3YAJRcq7ifrjVQDfgJMPRfUiFvfhWP+yfp9WlTvzsE8LU8
-oVmlDOVdsJ72O3ici71/2PSymBdtxU1yBpJO2V+RobnrNM/DjpvOGwrQd2sB2XOd
-8gFepkGkt+GeKTydmqi4sic=
------END PRIVATE KEY-----
-";
-
-        const TEST_PUBLIC_KEY_SPKI: &str = "\
------BEGIN PUBLIC KEY-----
-MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAr3hs6l/6aW86iWNI4rqo
-tRitk6EI9WMdR3q7b6ECxQTf03FdRfLD3m5oOoDB27mGUCYWfoCyfIMPSGT9dJ/s
-CkvFIFiucpZUMf16F+nUC1XnZ/6n06sdXoInxnBGuqHajjzlYhqnKocuEZH451fg
-w0DGv+PNISIl1q9HB5qjPImnh2HuopVq+xbjH0iSZcS31nnQF1GnMQY7DgYF+sLQ
-TaWLUMsgqmhCvSoDwro/cFMeWyEUE0tKvmtBLn0ng8ckPN+CsZnOUxq+3qKMivqO
-MAqH5PHGGzifV6NyWWkn/s4fXFUmSayMr64BoKdpR8YlbcOnIBBVrvwrPLlm/+DM
-TwIDAQAB
------END PUBLIC KEY-----
-";
-
-        const TEST_PUBLIC_KEY_PKCS1: &str = "\
------BEGIN RSA PUBLIC KEY-----
-MIIBCgKCAQEAr3hs6l/6aW86iWNI4rqotRitk6EI9WMdR3q7b6ECxQTf03FdRfLD
-3m5oOoDB27mGUCYWfoCyfIMPSGT9dJ/sCkvFIFiucpZUMf16F+nUC1XnZ/6n06sd
-XoInxnBGuqHajjzlYhqnKocuEZH451fgw0DGv+PNISIl1q9HB5qjPImnh2HuopVq
-+xbjH0iSZcS31nnQF1GnMQY7DgYF+sLQTaWLUMsgqmhCvSoDwro/cFMeWyEUE0tK
-vmtBLn0ng8ckPN+CsZnOUxq+3qKMivqOMAqH5PHGGzifV6NyWWkn/s4fXFUmSayM
-r64BoKdpR8YlbcOnIBBVrvwrPLlm/+DMTwIDAQAB
------END RSA PUBLIC KEY-----
-";
 
         let signer = RsaSigner::from_pkcs8_pem(TEST_PRIVATE_KEY_PKCS8).expect("signer");
         let message = b"(request-target): post /inbox\nhost: example.social\ndate: Tue, 12 Nov 2026 03:00:00 GMT";
@@ -750,6 +800,32 @@ r64BoKdpR8YlbcOnIBBVrvwrPLlm/+DMTwIDAQAB
                 message,
             )
             .expect("sign");
+
+        let pkcs1_signer =
+            RsaSigner::from_private_key_pem(TEST_PRIVATE_KEY_PKCS1).expect("pkcs1 signer");
+        let pkcs1_signature = pkcs1_signer
+            .sign(
+                "https://example.social/users/a#main-key",
+                "rsa-sha256",
+                message,
+            )
+            .expect("sign with pkcs1");
+        assert_eq!(
+            pkcs1_signature, signature,
+            "the same key must produce the same RSASSA-PKCS1-v1_5 signature"
+        );
+        let combined_signer = RsaSigner::from_private_key_pem(TEST_PRIVATE_KEY_PKCS8)
+            .expect("pkcs8 signer via private-key loader");
+        assert_eq!(
+            combined_signer
+                .sign(
+                    "https://example.social/users/a#main-key",
+                    "rsa-sha256",
+                    message,
+                )
+                .expect("sign with pkcs8"),
+            signature
+        );
 
         let spki_verifier =
             RsaVerifier::from_public_key_pem(TEST_PUBLIC_KEY_SPKI).expect("spki verifier");
@@ -801,6 +877,15 @@ r64BoKdpR8YlbcOnIBBVrvwrPLlm/+DMTwIDAQAB
         use super::crypto::RsaVerifier;
 
         let err = RsaVerifier::from_public_key_pem("not a pem").unwrap_err();
+        assert!(matches!(err, SignatureError::Crypto(_)));
+    }
+
+    #[cfg(feature = "crypto")]
+    #[test]
+    fn rejects_invalid_private_key_pem() {
+        use super::crypto::RsaSigner;
+
+        let err = RsaSigner::from_private_key_pem("not a pem").unwrap_err();
         assert!(matches!(err, SignatureError::Crypto(_)));
     }
 }
