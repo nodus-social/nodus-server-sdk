@@ -130,10 +130,6 @@ pub mod grpc {
 
     /// Server-side check for one request. Duplicate headers are rejected rather
     /// than treating one of several values as authoritative.
-    #[expect(
-        clippy::result_large_err,
-        reason = "tonic interceptors and handlers expect Status directly"
-    )]
     pub fn verify<T>(secret: &SharedSecret, request: &Request<T>) -> Result<(), Status> {
         let values = request.metadata().get_all(SHARED_SECRET_HEADER);
         let mut values = values.iter();
