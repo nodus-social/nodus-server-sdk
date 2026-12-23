@@ -37,9 +37,6 @@ const CAPABILITIES: &str = r#"
     "settings_transfer",
     "report_forwarding",
     "account_deletion",
-    "drive",
-    "drive_share",
-    "drive_attach",
     "favourites",
     "bookmarks",
     "conversations",
@@ -97,7 +94,7 @@ fn a_real_capabilities_payload_decodes_and_round_trips() {
     let capabilities: Capabilities =
         serde_json::from_str(CAPABILITIES).expect("decode capabilities");
     assert_eq!(capabilities.contract, CONTRACT_VERSION);
-    assert_eq!(capabilities.features.len(), 76);
+    assert_eq!(capabilities.features.len(), 73);
     assert_eq!(
         capabilities.features.first().map(String::as_str),
         Some("feed_accounts")
@@ -111,7 +108,6 @@ fn a_real_capabilities_payload_decodes_and_round_trips() {
         "events",
         "protocol",
         "admin_protocol",
-        "drive_share",
         "library_progress",
     ] {
         assert!(
