@@ -13,16 +13,29 @@ use thiserror::Error;
 pub const SHARED_SECRET_HEADER: &str = "x-nodus-service-secret";
 
 /// A service-to-service shared secret.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct SharedSecret(String);
 
+impl PartialEq for SharedSecret {
+    fn eq(&self, other: &Self) -> bool {
+        constant_time_eq(self.0.as_bytes(), other.0.as_bytes())
+    }
+}
+
+impl Eq for SharedSecret {}
+
 impl SharedSecret {
-    /// Build from a configured value. Empty secrets are rejected so a missing
-    /// environment variable cannot silently disable authentication.
+    /// Build from a configured value. Empty secrets and values that are not
+    /// visible ASCII are rejected so a missing environment variable, a trailing
+    /// newline from a mounted secret file, or a non-ASCII character cannot
+    /// silently disable authentication or fail on the first RPC.
     pub fn new(value: impl Into<String>) -> Result<Self, Error> {
         let value = value.into();
         if value.is_empty() {
             return Err(Error::Empty);
+        }
+        if !value.bytes().all(|byte| byte.is_ascii_graphic()) {
+            return Err(Error::InvalidCharacters);
         }
         Ok(Self(value))
     }
@@ -44,19 +57,22 @@ impl SharedSecret {
         let Some(presented) = presented else {
             return Err(Error::Unauthenticated);
         };
-        let expected = self.0.as_bytes();
-        let actual = presented.as_bytes();
-        let mut diff = u8::from(expected.len() != actual.len());
-        for (i, &left) in expected.iter().enumerate() {
-            let right = actual.get(i).copied().unwrap_or(0);
-            diff = std::hint::black_box(diff | (left ^ right));
-        }
-        if std::hint::black_box(diff) == 0 {
+        if constant_time_eq(self.0.as_bytes(), presented.as_bytes()) {
             Ok(())
         } else {
             Err(Error::Unauthenticated)
         }
     }
+}
+
+/// Compare byte strings without short-circuiting on the first mismatch.
+fn constant_time_eq(expected: &[u8], actual: &[u8]) -> bool {
+    let mut diff = u8::from(expected.len() != actual.len());
+    for (index, &left) in expected.iter().enumerate() {
+        let right = actual.get(index).copied().unwrap_or(0);
+        diff = std::hint::black_box(diff | (left ^ right));
+    }
+    std::hint::black_box(diff) == 0
 }
 
 impl fmt::Debug for SharedSecret {
@@ -71,44 +87,60 @@ impl fmt::Debug for SharedSecret {
 /// server. The secret never appears in a status message or log line.
 #[cfg(feature = "grpc")]
 pub mod grpc {
-    use tonic::metadata::MetadataValue;
+    use tonic::metadata::{Ascii, MetadataValue};
     use tonic::service::Interceptor;
     use tonic::{Request, Status};
 
-    use super::{SHARED_SECRET_HEADER, SharedSecret};
+    use super::{Error, SHARED_SECRET_HEADER, SharedSecret};
 
     /// Client interceptor that attaches the configured secret to every call.
-    #[derive(Clone, Debug)]
+    #[derive(Clone)]
     pub struct ClientSecret {
-        secret: SharedSecret,
+        value: MetadataValue<Ascii>,
+    }
+
+    impl std::fmt::Debug for ClientSecret {
+        fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("ClientSecret(<redacted>)")
+        }
     }
 
     impl ClientSecret {
-        /// Build a client interceptor.
-        #[must_use]
-        pub fn new(secret: SharedSecret) -> Self {
-            Self { secret }
+        /// Build a client interceptor, parsing the secret as metadata up front
+        /// so an unusable secret fails at startup rather than on the first RPC.
+        ///
+        /// # Errors
+        /// [`Error::InvalidCharacters`] when the secret is not valid ASCII metadata.
+        pub fn new(secret: SharedSecret) -> Result<Self, Error> {
+            let SharedSecret(raw) = secret;
+            let value = MetadataValue::<Ascii>::try_from(raw.as_str())
+                .map_err(|_| Error::InvalidCharacters)?;
+            Ok(Self { value })
         }
     }
 
     impl Interceptor for ClientSecret {
         fn call(&mut self, mut request: Request<()>) -> Result<Request<()>, Status> {
-            let value: MetadataValue<tonic::metadata::Ascii> = self
-                .secret
-                .attach()
-                .parse()
-                .map_err(|_| Status::internal("service secret is not valid metadata"))?;
-            request.metadata_mut().insert(SHARED_SECRET_HEADER, value);
+            request
+                .metadata_mut()
+                .insert(SHARED_SECRET_HEADER, self.value.clone());
             Ok(request)
         }
     }
 
-    /// Server-side check for one request.
+    /// Server-side check for one request. Duplicate headers are rejected rather
+    /// than treating one of several values as authoritative.
+    #[expect(
+        clippy::result_large_err,
+        reason = "tonic interceptors and handlers expect Status directly"
+    )]
     pub fn verify<T>(secret: &SharedSecret, request: &Request<T>) -> Result<(), Status> {
-        let presented = request
-            .metadata()
-            .get(SHARED_SECRET_HEADER)
-            .and_then(|value| value.to_str().ok());
+        let values = request.metadata().get_all(SHARED_SECRET_HEADER);
+        let mut values = values.iter();
+        let presented = match values.next() {
+            Some(value) if values.next().is_none() => value.to_str().ok(),
+            _ => None,
+        };
         secret
             .verify(presented)
             .map_err(|_| Status::unauthenticated("service is not authenticated"))
@@ -121,7 +153,7 @@ pub mod grpc {
         #[test]
         fn the_client_attaches_the_secret_and_the_server_verifies_it() {
             let secret = SharedSecret::new("s3cret").expect("secret");
-            let mut interceptor = ClientSecret::new(secret.clone());
+            let mut interceptor = ClientSecret::new(secret.clone()).expect("client secret");
             let request = interceptor.call(Request::new(())).expect("call");
             assert!(verify(&secret, &request).is_ok());
         }
@@ -151,6 +183,20 @@ pub mod grpc {
                 .insert(SHARED_SECRET_HEADER, "wrong".parse().unwrap());
             assert!(verify(&secret, &request).is_err());
         }
+
+        #[test]
+        fn duplicate_secret_headers_are_rejected() {
+            let secret = SharedSecret::new("s3cret").expect("secret");
+            for presented in [["s3cret", "s3cret"], ["wrong", "s3cret"]] {
+                let mut request = Request::new(());
+                for value in presented {
+                    request
+                        .metadata_mut()
+                        .append(SHARED_SECRET_HEADER, value.parse().expect("metadata value"));
+                }
+                assert!(verify(&secret, &request).is_err());
+            }
+        }
     }
 }
 
@@ -160,6 +206,9 @@ pub enum Error {
     /// No secret was configured.
     #[error("service secret is empty")]
     Empty,
+    /// The configured secret contains whitespace, control or non-ASCII characters.
+    #[error("service secret must contain only visible ASCII characters")]
+    InvalidCharacters,
     /// The configured environment variable is absent.
     #[error("service secret {0} is not set")]
     Missing(String),
@@ -223,6 +272,33 @@ mod tests {
     #[test]
     fn an_empty_secret_is_rejected() {
         assert!(matches!(SharedSecret::new(""), Err(Error::Empty)));
+    }
+
+    #[test]
+    fn whitespace_control_and_non_ascii_secrets_are_rejected() {
+        for value in [
+            " ",
+            "   ",
+            "s3cret\n",
+            " s3cret",
+            "s3cret ",
+            "s3\tcret",
+            "s3\u{7f}cret",
+            "s\u{e9}cret",
+        ] {
+            assert!(
+                matches!(SharedSecret::new(value), Err(Error::InvalidCharacters)),
+                "expected {value:?} to be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn equality_uses_constant_time_comparison() {
+        let secret = SharedSecret::new("s3cret").expect("secret");
+        assert_eq!(secret, secret.clone());
+        assert_ne!(secret, SharedSecret::new("other").expect("secret"));
+        assert_ne!(secret, SharedSecret::new("s3cret_more").expect("secret"));
     }
 
     #[test]
