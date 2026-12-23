@@ -108,17 +108,26 @@ fn validate_shortcode(shortcode: &str) -> Result<(), ReactionError> {
         && name
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'+'));
-    let valid_host = host.is_none_or(|host| {
-        !host.is_empty()
-            && host
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b':'))
-    });
+    let valid_host = host.is_none_or(valid_host);
     if valid_name && valid_host {
         Ok(())
     } else {
         Err(ReactionError::Shortcode(shortcode.to_owned()))
     }
+}
+
+fn valid_host(host: &str) -> bool {
+    !host.is_empty() && host.len() <= 253 && host.split('.').all(valid_dns_label)
+}
+
+fn valid_dns_label(label: &str) -> bool {
+    !label.is_empty()
+        && label.len() <= 63
+        && label
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        && !label.starts_with('-')
+        && !label.ends_with('-')
 }
 
 fn is_unicode_emoji(value: &str) -> bool {
@@ -252,6 +261,38 @@ mod tests {
         assert!(Reaction::parse("<script>").is_err());
         assert!(Reaction::parse("two words").is_err());
         assert!(Reaction::parse(":").is_err());
+    }
+
+    #[test]
+    fn shortcode_host_must_be_dns_labels() {
+        for invalid in [
+            ":foo@:::",
+            ":foo@..:",
+            ":foo@.:",
+            ":foo@example.:",
+            ":foo@.example:",
+            ":foo@a..b:",
+            ":foo@a:b:",
+            ":foo@-bad.example:",
+            ":foo@bad-.example:",
+            ":foo@bad_host.example:",
+        ] {
+            assert!(
+                Reaction::parse(invalid).is_err(),
+                "expected {invalid:?} to be rejected"
+            );
+        }
+
+        for valid in [
+            ":blobcat@remote.example:",
+            ":foo@sub.domain.example:",
+            ":foo@a-b.example:",
+        ] {
+            assert!(
+                Reaction::parse(valid).is_ok(),
+                "expected {valid:?} to be accepted"
+            );
+        }
     }
 
     #[test]

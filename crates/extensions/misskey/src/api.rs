@@ -123,8 +123,8 @@ pub struct File {
     /// Original filename.
     #[serde(default)]
     pub name: Option<String>,
-    /// Object type, such as `image/png`.
-    #[serde(default)]
+    /// MIME type, such as `image/png`; Misskey names this wire field `type`.
+    #[serde(default, rename = "type")]
     pub kind: Option<String>,
     /// MIME type.
     #[serde(default)]
@@ -174,6 +174,27 @@ pub struct Poll {
     /// Whether voting has closed.
     #[serde(default)]
     pub expired: bool,
+}
+
+/// Poll supplied to `POST /api/notes/create`.
+///
+/// Misskey clients send plain choice strings plus either an absolute numeric
+/// `expiresAt` or a relative `expiredAfter`, both in Unix milliseconds, rather
+/// than the [`Poll`] object returned on a note.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreatePollRequest {
+    /// Choice texts, in display order.
+    pub choices: Vec<String>,
+    /// Whether multiple choices are allowed.
+    #[serde(default)]
+    pub multiple: bool,
+    /// Absolute expiry as a Unix timestamp in milliseconds.
+    #[serde(default)]
+    pub expires_at: Option<i64>,
+    /// Relative expiry as a duration in milliseconds.
+    #[serde(default)]
+    pub expired_after: Option<i64>,
 }
 
 /// A Misskey note.
@@ -296,7 +317,7 @@ pub struct CreateNoteRequest {
     pub file_ids: Vec<String>,
     /// Poll to create with the note.
     #[serde(default)]
-    pub poll: Option<Poll>,
+    pub poll: Option<CreatePollRequest>,
     /// Keep the note local.
     #[serde(default)]
     pub local_only: bool,
@@ -323,6 +344,9 @@ pub struct MiAuthCheckResponse {
     /// Issued access token; present when `ok` is true.
     #[serde(default)]
     pub token: Option<String>,
+    /// Authenticated user; present when `ok` is true.
+    #[serde(default)]
+    pub user: Option<User>,
 }
 
 /// Generic Misskey error envelope.
@@ -342,41 +366,4 @@ pub struct Error {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn visibility_uses_misskey_names() {
-        assert_eq!(
-            serde_json::to_string(&NoteVisibility::Home).expect("serialize"),
-            "\"home\""
-        );
-        assert_eq!(
-            serde_json::from_str::<NoteVisibility>("\"followers\"").expect("deserialize"),
-            NoteVisibility::Followers
-        );
-    }
-
-    #[test]
-    fn note_defaults_match_a_minimal_response() {
-        let note: Note = serde_json::from_value(serde_json::json!({
-            "id": "9am0f01abc",
-            "createdAt": "2026-01-01T00:00:00Z",
-            "userId": "9am0f00xyz"
-        }))
-        .expect("minimal note");
-        assert_eq!(note.visibility, NoteVisibility::Public);
-        assert_eq!(note.files, Vec::<File>::new());
-        assert!(note.reactions.is_empty());
-    }
-
-    #[test]
-    fn create_request_accepts_a_poll() {
-        let request: CreateNoteRequest = serde_json::from_value(serde_json::json!({
-            "text": "which?",
-            "poll": { "choices": [{ "text": "a" }, { "text": "b" }] }
-        }))
-        .expect("create request");
-        assert_eq!(request.poll.expect("poll").choices.len(), 2);
-    }
-}
+mod tests;

@@ -3,24 +3,27 @@
 //! Misskey federation is ActivityPub, but notes carry properties the standard
 //! model does not define. The core crate preserves them in [`Note::extra`]; this
 //! module gives those fields names and keeps them out of the protocol core.
+//! Renotes are standard `Announce` activities and reactions are `Like` or
+//! `EmojiReact` activities, so they are read from an activity, not a note field.
 
-use std::collections::BTreeMap;
+use nodus_activitypub_core::{Activity, ActivityKind, Note};
+use serde_json::{Map, Value};
 
-use nodus_activitypub_core::Note;
-use serde_json::Value;
+use crate::reaction::Reaction;
 
 /// Misskey-specific properties on an ActivityPub note.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MisskeyExtensions {
     /// `_misskey_content`: plain-text source alongside the HTML `content`.
     pub content: Option<String>,
-    /// `question`: Misskey's poll object.
+    /// Poll fields of a `Question` object (`oneOf`/`anyOf`, `endTime`, `closed`).
     pub question: Option<Value>,
-    /// `renote`: the note this one renotes.
-    pub renote: Option<Value>,
-    /// `reactions`: reaction counts keyed by shortcode or Unicode emoji.
-    pub reactions: BTreeMap<String, u64>,
+    /// Quote target from `_misskey_quote` or Pleroma/Akkoma's `quoteUrl`.
+    pub quote: Option<String>,
 }
+
+/// Fields that belong to an ActivityStreams `Question` poll object.
+const QUESTION_KEYS: &[&str] = &["oneOf", "anyOf", "endTime", "closed", "votersCount"];
 
 impl MisskeyExtensions {
     /// Reads the Misskey fields preserved on a parsed note.
@@ -32,19 +35,39 @@ impl MisskeyExtensions {
                 .get("_misskey_content")
                 .and_then(Value::as_str)
                 .map(str::to_owned),
-            question: note.extra.get("question").cloned(),
-            renote: note.extra.get("renote").cloned(),
-            reactions: reactions(note.extra.get("reactions")),
+            question: question_fields(&note.extra),
+            quote: note
+                .extra
+                .get("_misskey_quote")
+                .and_then(Value::as_str)
+                .or_else(|| note.extra.get("quoteUrl").and_then(Value::as_str))
+                .map(str::to_owned),
         }
     }
 
-    /// Whether the note is a pure renote rather than a quote.
+    /// The validated reaction carried by a `Like` or `EmojiReact` activity.
+    ///
+    /// Misskey writes `_misskey_reaction`; Pleroma, Akkoma and Sharkey also put
+    /// the value in `content`. A plain Mastodon `Like` carries neither and is a
+    /// favourite, not a reaction. Values [`Reaction`] rejects are ignored.
     #[must_use]
-    pub fn is_renote(&self, note: &Note) -> bool {
-        self.renote.is_some() && note.content.trim().is_empty()
+    pub fn reaction(activity: &Activity) -> Option<Reaction> {
+        if !matches!(activity.kind, ActivityKind::Like | ActivityKind::EmojiReact) {
+            return None;
+        }
+        let raw = activity
+            .extra
+            .get("_misskey_reaction")
+            .or_else(|| activity.extra.get("content"))
+            .and_then(Value::as_str)?;
+        Reaction::parse(raw).ok()
     }
 
     /// Writes the fields back onto an outbound note document.
+    ///
+    /// A poll turns the document into an ActivityStreams `Question`; the quote
+    /// is written under both Misskey's `_misskey_quote` and `quoteUrl` so older
+    /// peers that only read one of the two names both see it.
     pub fn apply(&self, note: &mut Value) {
         let Some(map) = note.as_object_mut() else {
             return;
@@ -55,61 +78,37 @@ impl MisskeyExtensions {
                 Value::String(content.clone()),
             );
         }
-        if let Some(question) = &self.question {
-            map.insert("question".to_owned(), question.clone());
+        if let Some(question) = self.question.as_ref().and_then(Value::as_object) {
+            map.insert("type".to_owned(), Value::String("Question".to_owned()));
+            for key in QUESTION_KEYS {
+                if let Some(value) = question.get(*key) {
+                    map.insert((*key).to_owned(), value.clone());
+                }
+            }
         }
-        if let Some(renote) = &self.renote {
-            map.insert("renote".to_owned(), renote.clone());
-        }
-        if !self.reactions.is_empty() {
-            map.insert("reactions".to_owned(), serde_json::json!(self.reactions));
+        if let Some(quote) = &self.quote {
+            let quote = Value::String(quote.clone());
+            map.insert("_misskey_quote".to_owned(), quote.clone());
+            map.insert("quoteUrl".to_owned(), quote);
         }
     }
 }
 
-fn reactions(value: Option<&Value>) -> BTreeMap<String, u64> {
-    let Some(map) = value.and_then(Value::as_object) else {
-        return BTreeMap::new();
-    };
-    map.iter()
-        .filter_map(|(key, value)| Some((key.clone(), value.as_u64()?)))
-        .collect()
+fn question_fields(extra: &Map<String, Value>) -> Option<Value> {
+    let has_choices = ["oneOf", "anyOf"]
+        .iter()
+        .any(|key| extra.get(*key).is_some_and(Value::is_array));
+    if !has_choices {
+        return None;
+    }
+    let mut fields = Map::new();
+    for key in QUESTION_KEYS {
+        if let Some(value) = extra.get(*key).filter(|value| !value.is_null()) {
+            fields.insert((*key).to_owned(), value.clone());
+        }
+    }
+    Some(Value::Object(fields))
 }
 
 #[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    #[test]
-    fn unknown_note_fields_survive_in_the_core_model() {
-        let note = Note::from_json(&json!({
-            "id": "https://misskey.example/notes/1",
-            "type": "Note",
-            "content": "<p>hello</p>",
-            "_misskey_content": "hello",
-            "question": { "choices": ["a", "b"] },
-            "renote": "https://misskey.example/notes/0",
-            "reactions": { "👍": 3, ":blobcat:": 1, "bad": "ignored" }
-        }))
-        .expect("note");
-        let extensions = MisskeyExtensions::from_note(&note);
-        assert_eq!(extensions.content.as_deref(), Some("hello"));
-        assert_eq!(extensions.reactions.get("👍"), Some(&3));
-        assert_eq!(extensions.reactions.len(), 2);
-        assert!(extensions.renote.is_some());
-    }
-
-    #[test]
-    fn applying_extensions_does_not_replace_standard_fields() {
-        let mut value = json!({ "id": "https://misskey.example/notes/1", "content": "safe" });
-        MisskeyExtensions {
-            content: Some("source".into()),
-            ..MisskeyExtensions::default()
-        }
-        .apply(&mut value);
-        assert_eq!(value["content"], "safe");
-        assert_eq!(value["_misskey_content"], "source");
-    }
-}
+mod tests;

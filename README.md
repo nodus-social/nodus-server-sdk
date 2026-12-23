@@ -43,7 +43,7 @@ configuration errors, not open access.
 `nodus-misskey-sdk` is opt-in and stays outside the protocol core. It models the
 Misskey client surface (`/api/*`, MiAuth, `/streaming`) separately from the
 Mastodon API, plus the Misskey ActivityPub dialect (`_misskey_content`,
-`question`, `renote`, `reactions`).
+`_misskey_quote`/`quoteUrl`, `Question` polls, `Like`/`EmojiReact` reactions).
 
 Rich notes are represented directly: `Note` carries CW, visibility, files,
 polls, custom emoji, renotes/replies and reaction counts; `Reaction` validates
