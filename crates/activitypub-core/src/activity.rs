@@ -312,18 +312,16 @@ impl Activity {
     /// outside the context of the page that contains it.
     #[must_use]
     pub fn to_json(&self) -> Value {
-        let mut value = json!({
-            "@context": activity_context(),
-            "type": self.kind.as_str(),
-            "actor": self.actor,
-            "object": self.object.to_json(),
-        });
-        let map = value.as_object_mut().expect("activity is an object");
+        let mut map = Map::new();
         map.extend(
             self.extra
                 .iter()
                 .map(|(key, value)| (key.clone(), value.clone())),
         );
+        map.insert("@context".to_owned(), activity_context());
+        map.insert("type".to_owned(), json!(self.kind.as_str()));
+        map.insert("actor".to_owned(), json!(self.actor));
+        map.insert("object".to_owned(), self.object.to_json());
         if let Some(id) = &self.id {
             map.insert("id".to_owned(), json!(id));
         }
@@ -333,7 +331,7 @@ impl Activity {
         if !self.cc.is_empty() {
             map.insert("cc".to_owned(), json!(self.cc));
         }
-        value
+        Value::Object(map)
     }
 }
 
@@ -376,9 +374,36 @@ mod tests {
     }
 
     #[test]
+    fn activity_canonical_fields_win_over_extra() {
+        let raw = json!({
+            "id": "https://a.example/activities/1",
+            "type": "Create",
+            "actor": "https://a.example/users/a",
+            "object": "https://a.example/notes/1"
+        });
+        let mut activity = Activity::from_json(&raw).expect("parse activity");
+        activity
+            .extra
+            .insert("id".to_owned(), json!("https://evil.example/activities/1"));
+        activity.extra.insert("type".to_owned(), json!("Delete"));
+        activity
+            .extra
+            .insert("actor".to_owned(), json!("https://evil.example/users/a"));
+        activity
+            .extra
+            .insert("@context".to_owned(), json!("https://evil.example/context"));
+        let serialized = activity.to_json();
+        assert_eq!(serialized["id"], "https://a.example/activities/1");
+        assert_eq!(serialized["type"], "Create");
+        assert_eq!(serialized["actor"], "https://a.example/users/a");
+        assert!(serialized["@context"].is_array());
+    }
+
+    #[test]
     fn a_create_round_trips_through_json() {
         let note = crate::note::Note {
             id: "https://a.example/statuses/1".into(),
+            kind: "Note".into(),
             url: "https://a.example/@a/1".into(),
             content: "<p>hello</p>".into(),
             published: "2026-01-01T00:00:00Z".into(),

@@ -131,6 +131,19 @@ impl Actor {
             .find(|key| published_pem(key).is_some())
             .or_else(|| keys.iter().find(|key| public_key_pem(key).is_some()))
             .or_else(|| keys.first());
+        let endpoints = value.get("endpoints").and_then(Value::as_object);
+        let shared_inbox = object_id(endpoints.and_then(|map| map.get("sharedInbox")));
+        let mut extra = crate::extra_fields(value, ACTOR_KEYS);
+        if let Some(map) = endpoints {
+            let remaining: Map<String, Value> = map
+                .iter()
+                .filter(|(key, _)| key.as_str() != "sharedInbox")
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect();
+            if !remaining.is_empty() {
+                extra.insert("endpoints".to_owned(), Value::Object(remaining));
+            }
+        }
         Ok(Self {
             id,
             kind: string(value.get("type")).unwrap_or_else(|| "Person".to_owned()),
@@ -144,11 +157,7 @@ impl Actor {
             following: object_id(value.get("following")),
             outbox: object_id(value.get("outbox")),
             inbox: object_id(value.get("inbox")),
-            shared_inbox: object_id(
-                value
-                    .get("endpoints")
-                    .and_then(|endpoints| endpoints.get("sharedInbox")),
-            ),
+            shared_inbox,
             public_key_id: key.and_then(|key| string(key.get("id"))),
             public_key_pem: key.and_then(public_key_pem),
             public_key_owner: key.and_then(|key| string(key.get("owner"))),
@@ -165,7 +174,7 @@ impl Actor {
                 .get("manuallyApprovesFollowers")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
-            extra: crate::extra_fields(value, ACTOR_KEYS),
+            extra,
         })
     }
 
@@ -176,23 +185,24 @@ impl Actor {
     /// as one that was never advertised.
     #[must_use]
     pub fn to_json(&self) -> Value {
-        let mut value = json!({
-            "@context": activity_context(),
-            "id": self.id,
-            "type": self.kind,
-            "preferredUsername": self.username,
-            "name": self.name,
-            "summary": self.summary,
-            "url": self.url,
-            "discoverable": self.discoverable,
-            "indexable": self.indexable,
-            "manuallyApprovesFollowers": self.manually_approves_followers,
-        });
-        let map = value.as_object_mut().expect("actor document is an object");
+        let mut map = Map::new();
         map.extend(
             self.extra
                 .iter()
                 .map(|(key, value)| (key.clone(), value.clone())),
+        );
+        map.insert("@context".to_owned(), activity_context());
+        map.insert("id".to_owned(), json!(self.id));
+        map.insert("type".to_owned(), json!(self.kind));
+        map.insert("preferredUsername".to_owned(), json!(self.username));
+        map.insert("name".to_owned(), json!(self.name));
+        map.insert("summary".to_owned(), json!(self.summary));
+        map.insert("url".to_owned(), json!(self.url));
+        map.insert("discoverable".to_owned(), json!(self.discoverable));
+        map.insert("indexable".to_owned(), json!(self.indexable));
+        map.insert(
+            "manuallyApprovesFollowers".to_owned(),
+            json!(self.manually_approves_followers),
         );
         if let Some(avatar) = &self.avatar {
             map.insert("icon".to_owned(), json!({ "type": "Image", "url": avatar }));
@@ -216,7 +226,13 @@ impl Actor {
             map.insert("inbox".to_owned(), json!(inbox));
         }
         if let Some(shared) = &self.shared_inbox {
-            map.insert("endpoints".to_owned(), json!({ "sharedInbox": shared }));
+            let mut endpoints = map
+                .get("endpoints")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            endpoints.insert("sharedInbox".to_owned(), json!(shared));
+            map.insert("endpoints".to_owned(), Value::Object(endpoints));
         }
         if let Some(published) = &self.published {
             map.insert("published".to_owned(), json!(published));
@@ -236,7 +252,7 @@ impl Actor {
                 }),
             );
         }
-        value
+        Value::Object(map)
     }
 
     /// The actor's canonical public id, used as the default audience for a public post.
@@ -626,6 +642,84 @@ mod tests {
             actor.shared_inbox.as_deref(),
             Some("https://a.example/inbox")
         );
+    }
+
+    #[test]
+    fn actor_endpoints_other_than_shared_inbox_survive_round_trip() {
+        let raw = json!({
+            "id": "https://a.example/users/alice",
+            "type": "Person",
+            "preferredUsername": "alice",
+            "endpoints": {
+                "sharedInbox": "https://a.example/inbox",
+                "oauthAuthorizationEndpoint": "https://a.example/oauth/authorize",
+                "oauthTokenEndpoint": "https://a.example/oauth/token",
+                "proxyUrl": "https://a.example/proxy"
+            }
+        });
+        let actor = Actor::from_json(&raw).expect("parse actor");
+        assert_eq!(
+            actor.shared_inbox.as_deref(),
+            Some("https://a.example/inbox")
+        );
+        let serialized = actor.to_json();
+        assert_eq!(
+            serialized["endpoints"]["sharedInbox"],
+            "https://a.example/inbox"
+        );
+        assert_eq!(
+            serialized["endpoints"]["oauthAuthorizationEndpoint"],
+            "https://a.example/oauth/authorize"
+        );
+        assert_eq!(
+            serialized["endpoints"]["oauthTokenEndpoint"],
+            "https://a.example/oauth/token"
+        );
+        assert_eq!(
+            serialized["endpoints"]["proxyUrl"],
+            "https://a.example/proxy"
+        );
+        assert_eq!(Actor::from_json(&serialized).expect("round trip"), actor);
+
+        let oauth_only = json!({
+            "id": "https://a.example/users/alice",
+            "type": "Person",
+            "preferredUsername": "alice",
+            "endpoints": {
+                "oauthTokenEndpoint": "https://a.example/oauth/token"
+            }
+        });
+        let actor = Actor::from_json(&oauth_only).expect("parse actor without shared inbox");
+        assert_eq!(actor.shared_inbox, None);
+        assert_eq!(
+            actor.to_json()["endpoints"]["oauthTokenEndpoint"],
+            "https://a.example/oauth/token"
+        );
+        assert_eq!(
+            Actor::from_json(&actor.to_json()).expect("round trip"),
+            actor
+        );
+    }
+
+    #[test]
+    fn actor_canonical_fields_win_over_extra() {
+        let raw = json!({
+            "id": "https://a.example/users/alice",
+            "type": "Person",
+            "preferredUsername": "alice"
+        });
+        let mut actor = Actor::from_json(&raw).expect("parse actor");
+        actor
+            .extra
+            .insert("id".to_owned(), json!("https://evil.example/users/alice"));
+        actor.extra.insert("type".to_owned(), json!("Evil"));
+        actor
+            .extra
+            .insert("@context".to_owned(), json!("https://evil.example/context"));
+        let serialized = actor.to_json();
+        assert_eq!(serialized["id"], "https://a.example/users/alice");
+        assert_eq!(serialized["type"], "Person");
+        assert!(serialized["@context"].is_array());
     }
 
     #[test]

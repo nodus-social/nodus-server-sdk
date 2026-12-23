@@ -16,7 +16,7 @@ pub mod webfinger;
 pub use activity::{Activity, ActivityKind, ActivityObject};
 pub use actor::{Actor, Emoji, Image};
 pub use collection::{Collection, CollectionPage};
-pub use note::{Attachment, Note};
+pub use note::{Attachment, Mention, Note};
 pub use webfinger::{Webfinger, WebfingerLink};
 
 use thiserror::Error;

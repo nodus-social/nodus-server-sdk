@@ -19,21 +19,48 @@ pub struct Attachment {
     pub preview_url: Option<String>,
     /// Alt text.
     pub description: Option<String>,
+    /// MIME type, e.g. `image/png` or `audio/mpeg`.
+    pub media_type: Option<String>,
+    /// Blurhash placeholder for the media.
+    pub blurhash: Option<String>,
+    /// Mastodon `focalPoint` list, preserved as published.
+    pub focal_point: Option<Value>,
     /// Pixel width, when known.
     pub width: Option<u32>,
     /// Pixel height, when known.
     pub height: Option<u32>,
+    /// Properties this crate does not model, preserved for a lossless round trip.
+    pub extra: Map<String, Value>,
 }
+
+const ATTACHMENT_KEYS: &[&str] = &[
+    "type",
+    "url",
+    "mediaType",
+    "blurhash",
+    "focalPoint",
+    "icon",
+    "name",
+    "width",
+    "height",
+];
 
 impl Attachment {
     /// The ActivityStreams document for this attachment.
     #[must_use]
     pub fn to_json(&self) -> Value {
-        let mut value = json!({
-            "type": self.kind,
-            "url": self.url,
-        });
-        let map = value.as_object_mut().expect("attachment is an object");
+        let mut map = self.extra.clone();
+        map.insert("type".to_owned(), json!(self.kind));
+        map.insert("url".to_owned(), json!(self.url));
+        if let Some(media_type) = &self.media_type {
+            map.insert("mediaType".to_owned(), json!(media_type));
+        }
+        if let Some(blurhash) = &self.blurhash {
+            map.insert("blurhash".to_owned(), json!(blurhash));
+        }
+        if let Some(focal_point) = &self.focal_point {
+            map.insert("focalPoint".to_owned(), focal_point.clone());
+        }
         if let Some(preview) = &self.preview_url {
             map.insert(
                 "icon".to_owned(),
@@ -49,7 +76,30 @@ impl Attachment {
         if let Some(height) = self.height {
             map.insert("height".to_owned(), json!(height));
         }
-        value
+        Value::Object(map)
+    }
+}
+
+/// A `Mention` tag.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mention {
+    /// Mentioned actor id (`href`).
+    pub href: String,
+    /// Display handle, e.g. `@bob@remote`, when the origin publishes it.
+    pub name: Option<String>,
+}
+
+impl Mention {
+    /// The ActivityStreams `Mention` tag.
+    #[must_use]
+    pub fn to_json(&self) -> Value {
+        let mut map = Map::new();
+        map.insert("type".to_owned(), json!("Mention"));
+        map.insert("href".to_owned(), json!(self.href));
+        if let Some(name) = &self.name {
+            map.insert("name".to_owned(), json!(name));
+        }
+        Value::Object(map)
     }
 }
 
@@ -58,6 +108,8 @@ impl Attachment {
 pub struct Note {
     /// Canonical object id.
     pub id: String,
+    /// ActivityPub type, e.g. `Note`, `Question`, `Article`.
+    pub kind: String,
     /// Human page URL.
     pub url: String,
     /// HTML body.
@@ -84,8 +136,8 @@ pub struct Note {
     pub to: Vec<String>,
     /// Secondary audience (usually the author's followers collection).
     pub cc: Vec<String>,
-    /// Mentioned actor ids, rendered as `Mention` tags.
-    pub mentions: Vec<String>,
+    /// Mentions, rendered as `Mention` tags.
+    pub mentions: Vec<Mention>,
     /// Properties this crate does not model, preserved for a lossless round trip.
     pub extra: Map<String, Value>,
 }
@@ -109,15 +161,18 @@ const NOTE_KEYS: &[&str] = &[
 ];
 
 impl Note {
-    /// Parse a `Note`, or the `object` of a `Create`.
+    /// Parse a `Note`, or the `object` of a `Create` or `Update`.
     ///
     /// # Errors
     /// [`Error::Object`] when there is no id.
     pub fn from_json(value: &Value) -> Result<Self, Error> {
-        let object = if value.get("type").and_then(Value::as_str) == Some("Create") {
+        let object = if matches!(
+            value.get("type").and_then(Value::as_str),
+            Some("Create" | "Update")
+        ) {
             value
                 .get("object")
-                .ok_or_else(|| Error::Object("Create has no object".into()))?
+                .ok_or_else(|| Error::Object("activity has no object".into()))?
         } else {
             value
         };
@@ -131,6 +186,7 @@ impl Note {
         }
         Ok(Self {
             id,
+            kind: string(object.get("type")).unwrap_or_else(|| "Note".to_owned()),
             url,
             content: string(object.get("content")).unwrap_or_default(),
             published: string(object.get("published")).unwrap_or_default(),
@@ -158,24 +214,22 @@ impl Note {
     /// `summary` as a content warning with no text and hides the body behind it.
     #[must_use]
     pub fn to_json(&self) -> Value {
-        let mut value = json!({
-            "@context": activity_context(),
-            "id": self.id,
-            "type": "Note",
-            "url": self.url,
-            "content": self.content,
-            "published": self.published,
-            "sensitive": self.sensitive,
-            "to": self.to,
-            "cc": self.cc,
-        });
-        let map = value.as_object_mut().expect("note is an object");
+        let mut map = Map::new();
         map.extend(
             self.extra
                 .iter()
                 .filter(|(key, _)| key.as_str() != "tag")
                 .map(|(key, value)| (key.clone(), value.clone())),
         );
+        map.insert("@context".to_owned(), activity_context());
+        map.insert("id".to_owned(), json!(self.id));
+        map.insert("type".to_owned(), json!(self.kind));
+        map.insert("url".to_owned(), json!(self.url));
+        map.insert("content".to_owned(), json!(self.content));
+        map.insert("published".to_owned(), json!(self.published));
+        map.insert("sensitive".to_owned(), json!(self.sensitive));
+        map.insert("to".to_owned(), json!(self.to));
+        map.insert("cc".to_owned(), json!(self.cc));
         if let Some(author) = &self.attributed_to {
             map.insert("attributedTo".to_owned(), json!(author));
         }
@@ -223,13 +277,13 @@ impl Note {
             tags.push(emoji.to_json());
         }
         for mention in &self.mentions {
-            tags.push(json!({ "type": "Mention", "href": mention }));
+            tags.push(mention.to_json());
         }
         tags.extend(extra_tags.iter().cloned());
         if !tags.is_empty() {
             map.insert("tag".to_owned(), Value::Array(tags));
         }
-        value
+        Value::Object(map)
     }
 
     /// The content warning, if any.
@@ -249,6 +303,9 @@ fn attachments(value: Option<&Value>) -> Vec<Attachment> {
                 url,
                 preview_url: item.get("icon").and_then(|icon| link(Some(icon))),
                 description: string(item.get("name")),
+                media_type: string(item.get("mediaType")),
+                blurhash: string(item.get("blurhash")),
+                focal_point: item.get("focalPoint").cloned(),
                 width: item
                     .get("width")
                     .and_then(Value::as_u64)
@@ -257,19 +314,23 @@ fn attachments(value: Option<&Value>) -> Vec<Attachment> {
                     .get("height")
                     .and_then(Value::as_u64)
                     .and_then(|n| u32::try_from(n).ok()),
+                extra: crate::extra_fields(item, ATTACHMENT_KEYS),
             })
         })
         .collect()
 }
 
-fn parse_mention(item: &Value) -> Option<String> {
+fn parse_mention(item: &Value) -> Option<Mention> {
     if item.get("type").and_then(Value::as_str) != Some("Mention") {
         return None;
     }
-    object_id(item.get("href"))
+    Some(Mention {
+        href: object_id(item.get("href"))?,
+        name: string(item.get("name")),
+    })
 }
 
-fn mentions(value: Option<&Value>) -> Vec<String> {
+fn mentions(value: Option<&Value>) -> Vec<Mention> {
     items(value).iter().filter_map(parse_mention).collect()
 }
 
@@ -363,7 +424,13 @@ mod tests {
         });
         let note = Note::from_json(&raw).expect("parse note");
         assert_eq!(note.emojis.len(), 1);
-        assert_eq!(note.mentions, vec!["https://b.example/users/bob"]);
+        assert_eq!(
+            note.mentions,
+            vec![Mention {
+                href: "https://b.example/users/bob".into(),
+                name: None,
+            }]
+        );
 
         let serialized = note.to_json();
         let round_tripped = Note::from_json(&serialized).expect("round trip");
@@ -442,7 +509,10 @@ mod tests {
         );
         assert_eq!(
             note.mentions,
-            vec!["https://b.example/users/bob".to_owned()]
+            vec![Mention {
+                href: "https://b.example/users/bob".to_owned(),
+                name: None,
+            }]
         );
     }
 
@@ -502,7 +572,13 @@ mod tests {
         let note = Note::from_json(&raw).expect("parse note");
         assert_eq!(note.attachments.len(), 1);
         assert_eq!(note.attachments[0].url, "https://a.example/media/1.png");
-        assert_eq!(note.mentions, vec!["https://b.example/users/bob"]);
+        assert_eq!(
+            note.mentions,
+            vec![Mention {
+                href: "https://b.example/users/bob".into(),
+                name: None,
+            }]
+        );
         assert_eq!(note.to, vec![PUBLIC]);
         assert_eq!(note.cc, vec!["https://a.example/users/alice/followers"]);
 
@@ -537,5 +613,146 @@ mod tests {
             Note::from_json(&serialized_hashtag).expect("round trip hashtag"),
             note_hashtag
         );
+    }
+
+    #[test]
+    fn question_and_article_types_survive_round_trip() {
+        let question = json!({
+            "id": "https://a.example/notes/poll-1",
+            "type": "Question",
+            "content": "<p>which?</p>",
+            "oneOf": [
+                { "type": "Note", "name": "a" },
+                { "type": "Note", "name": "b" }
+            ],
+            "endTime": "2026-01-08T00:00:00Z"
+        });
+        let note = Note::from_json(&question).expect("parse question");
+        assert_eq!(note.kind, "Question");
+        assert_eq!(
+            note.extra.get("endTime"),
+            Some(&json!("2026-01-08T00:00:00Z"))
+        );
+        let serialized = note.to_json();
+        assert_eq!(serialized["type"], "Question");
+        assert_eq!(serialized["oneOf"], question["oneOf"]);
+        assert_eq!(Note::from_json(&serialized).expect("round trip"), note);
+
+        let article = json!({
+            "id": "https://a.example/notes/article-1",
+            "type": "Article",
+            "content": "<p>long form</p>"
+        });
+        let note = Note::from_json(&article).expect("parse article");
+        assert_eq!(note.kind, "Article");
+        assert_eq!(note.to_json()["type"], "Article");
+        assert_eq!(
+            Note::from_json(&note.to_json()).expect("round trip article"),
+            note
+        );
+    }
+
+    #[test]
+    fn update_activity_object_is_unwrapped_and_round_trips() {
+        let raw = json!({
+            "id": "https://a.example/activities/update-1",
+            "type": "Update",
+            "actor": "https://a.example/users/alice",
+            "object": {
+                "id": "https://a.example/notes/1",
+                "type": "Note",
+                "content": "<p>edited</p>"
+            }
+        });
+        let note = Note::from_json(&raw).expect("parse update note");
+        assert_eq!(note.id, "https://a.example/notes/1");
+        assert_eq!(note.content, "<p>edited</p>");
+        assert_eq!(note.kind, "Note");
+        assert_eq!(Note::from_json(&note.to_json()).expect("round trip"), note);
+    }
+
+    #[test]
+    fn attachment_metadata_survives_round_trip() {
+        let raw = json!({
+            "id": "https://a.example/notes/media-1",
+            "type": "Note",
+            "content": "<p>media</p>",
+            "attachment": [{
+                "type": "Document",
+                "url": "https://a.example/media/1.mp3",
+                "mediaType": "audio/mpeg",
+                "blurhash": "LEHV6nWB2yk8pyo0adR*.7kCMdnj",
+                "focalPoint": [-0.5, 0.5],
+                "name": "episode",
+                "width": 640,
+                "height": 480,
+                "custom": "kept"
+            }]
+        });
+        let note = Note::from_json(&raw).expect("parse note");
+        let attachment = &note.attachments[0];
+        assert_eq!(attachment.kind, "Document");
+        assert_eq!(attachment.media_type.as_deref(), Some("audio/mpeg"));
+        assert_eq!(
+            attachment.blurhash.as_deref(),
+            Some("LEHV6nWB2yk8pyo0adR*.7kCMdnj")
+        );
+        assert_eq!(attachment.focal_point, Some(json!([-0.5, 0.5])));
+        assert_eq!(attachment.extra.get("custom"), Some(&json!("kept")));
+
+        let serialized = note.to_json();
+        let serialized_attachment = &serialized["attachment"][0];
+        assert_eq!(serialized_attachment["mediaType"], "audio/mpeg");
+        assert_eq!(
+            serialized_attachment["blurhash"],
+            "LEHV6nWB2yk8pyo0adR*.7kCMdnj"
+        );
+        assert_eq!(serialized_attachment["focalPoint"], json!([-0.5, 0.5]));
+        assert_eq!(serialized_attachment["custom"], "kept");
+        assert_eq!(Note::from_json(&serialized).expect("round trip"), note);
+    }
+
+    #[test]
+    fn mention_name_survives_round_trip() {
+        let raw = json!({
+            "id": "https://a.example/notes/mention-1",
+            "type": "Note",
+            "content": "<p>@bob@remote hi</p>",
+            "tag": [{
+                "type": "Mention",
+                "href": "https://remote.example/users/bob",
+                "name": "@bob@remote"
+            }]
+        });
+        let note = Note::from_json(&raw).expect("parse note");
+        assert_eq!(
+            note.mentions,
+            vec![Mention {
+                href: "https://remote.example/users/bob".into(),
+                name: Some("@bob@remote".into()),
+            }]
+        );
+        let serialized = note.to_json();
+        assert_eq!(serialized["tag"][0]["name"], "@bob@remote");
+        assert_eq!(Note::from_json(&serialized).expect("round trip"), note);
+    }
+
+    #[test]
+    fn note_canonical_fields_win_over_extra() {
+        let raw = json!({
+            "id": "https://a.example/notes/canonical-1",
+            "type": "Note",
+            "content": "<p>safe</p>"
+        });
+        let mut note = Note::from_json(&raw).expect("parse note");
+        note.extra
+            .insert("id".to_owned(), json!("https://evil.example/note"));
+        note.extra.insert("type".to_owned(), json!("Evil"));
+        note.extra
+            .insert("@context".to_owned(), json!("https://evil.example/context"));
+        let serialized = note.to_json();
+        assert_eq!(serialized["id"], "https://a.example/notes/canonical-1");
+        assert_eq!(serialized["type"], "Note");
+        assert!(serialized["@context"].is_array());
     }
 }
