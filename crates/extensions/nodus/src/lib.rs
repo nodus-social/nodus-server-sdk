@@ -3,8 +3,12 @@
 //! The Nodus performance protocol.
 //!
 //! These are the server-side wire types for the extensions a Nodus client negotiates on
-//! top of the Mastodon compatibility floor: ordered batch calls, semantic event streams
+//! top of the Mastodon compatibility floor: ordered batch calls, capability negotiation
 //! and hash-chain sync. No storage or transport is defined here.
+//!
+//! The capability vocabulary is open: `/api/v1/nodus/capabilities` publishes the same
+//! feature names as `/api/v1/meta`, so [`Capabilities::features`] carries wire strings
+//! rather than a closed enum.
 
 use serde::{Deserialize, Serialize};
 
@@ -14,21 +18,33 @@ pub const CONTRACT_HEADER: &str = "X-Contract-Version";
 pub const CONTRACT_VERSION: &str = "nodus-1";
 
 /// A capability document returned by `/api/v1/nodus/capabilities`.
+///
+/// `features` holds the published wire names as strings: the server's vocabulary grows
+/// by appending names, so a closed enum would reject every capability a newer server
+/// adds.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Capabilities {
     pub contract: String,
-    pub features: Vec<Feature>,
+    pub features: Vec<String>,
 }
 
 impl Default for Capabilities {
+    /// The contract this build speaks with no features claimed: what an instance
+    /// advertises is its own answer, so a default must not invent names.
     fn default() -> Self {
         Self {
             contract: CONTRACT_VERSION.to_owned(),
-            features: vec![Feature::Batch, Feature::Events, Feature::StateSync],
+            features: Vec::new(),
         }
     }
 }
 
+/// The three extensions named before the capability vocabulary was published as one
+/// open list.
+#[deprecated(
+    since = "0.1.0",
+    note = "the capability vocabulary is open; read `Capabilities::features` (strings) instead"
+)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Feature {
@@ -78,6 +94,15 @@ pub struct BatchResult {
     pub error: Option<String>,
 }
 
+/// A retired server-sent event.
+#[deprecated(
+    since = "0.1.0",
+    note = "`/api/v1/nodus/events` is retired (410 Gone); stream from `/api/v1/streaming`"
+)]
+#[allow(
+    deprecated,
+    reason = "`EventKind` is deprecated with `Event`; the field keeps the retired wire shape"
+)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Event {
     pub id: String,
@@ -87,6 +112,11 @@ pub struct Event {
     pub object: Option<String>,
 }
 
+/// The kind of a retired server-sent event.
+#[deprecated(
+    since = "0.1.0",
+    note = "`/api/v1/nodus/events` is retired (410 Gone); stream from `/api/v1/streaming`"
+)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EventKind {
@@ -99,6 +129,15 @@ pub enum EventKind {
     Announce,
 }
 
+/// A retired event subscription.
+#[deprecated(
+    since = "0.1.0",
+    note = "`/api/v1/nodus/events` is retired (410 Gone); stream from `/api/v1/streaming`"
+)]
+#[allow(
+    deprecated,
+    reason = "`EventKind` is deprecated with `Subscription`; the field keeps the retired wire shape"
+)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Subscription {
     pub kinds: Vec<EventKind>,
@@ -154,7 +193,9 @@ mod tests {
     }
 
     #[test]
-    fn default_capabilities_advertise_all_three_extensions() {
-        assert_eq!(Capabilities::default().features.len(), 3);
+    fn default_capabilities_name_the_contract_without_claiming_features() {
+        let capabilities = Capabilities::default();
+        assert_eq!(capabilities.contract, CONTRACT_VERSION);
+        assert_eq!(capabilities.features, Vec::<String>::new());
     }
 }
