@@ -1,0 +1,1567 @@
+{
+  "protocol": "nodus.sync.v1",
+  "contracts": [
+    {
+      "name": "nodus_sync_shared_types",
+      "tree": "shared",
+      "enums": [
+        {
+          "name": "conformance_level",
+          "crate": "nodus-sync-protocol",
+          "summary": "Protocol conformance levels advertised in sync_manifest",
+          "entries": [
+            {
+              "name": "dedup",
+              "value": 0,
+              "summary": "Stateless eventless reconciliation without leases or event log"
+            },
+            {
+              "name": "stream",
+              "value": 1,
+              "summary": "Stateful leases, 7-day event log, delta, stream, and snapshot"
+            }
+          ]
+        },
+        {
+          "name": "full_sync_policy",
+          "crate": "nodus-sync-protocol",
+          "summary": "Policy governing instance_public full-sync leases",
+          "entries": [
+            {
+              "name": "allowlist",
+              "value": 0,
+              "summary": "Default: only operator-allowlisted peer domains"
+            },
+            {
+              "name": "open",
+              "value": 1,
+              "summary": "Any verified non-blocked peer domain"
+            },
+            {
+              "name": "disabled",
+              "value": 2,
+              "summary": "Full-sync leases rejected"
+            }
+          ]
+        },
+        {
+          "name": "sync_scope",
+          "crate": "nodus-sync-protocol",
+          "summary": "Subscribable public data scopes in dependency order",
+          "entries": [
+            {
+              "name": "emojis",
+              "value": 0,
+              "summary": "Public custom emojis"
+            },
+            {
+              "name": "profiles",
+              "value": 1,
+              "summary": "Public actor profiles"
+            },
+            {
+              "name": "groups",
+              "value": 2,
+              "summary": "Public feed groups"
+            },
+            {
+              "name": "libraries",
+              "value": 3,
+              "summary": "Public libraries"
+            },
+            {
+              "name": "statuses",
+              "value": 4,
+              "summary": "Public statuses"
+            },
+            {
+              "name": "deletes",
+              "value": 5,
+              "summary": "Public deletion tombstones"
+            },
+            {
+              "name": "threads",
+              "value": 6,
+              "summary": "Public thread structure"
+            },
+            {
+              "name": "interactions",
+              "value": 7,
+              "summary": "Globally coalesced status counters"
+            },
+            {
+              "name": "graphs",
+              "value": 8,
+              "summary": "Public follow/boost graphs"
+            },
+            {
+              "name": "public_timeline",
+              "value": 9,
+              "summary": "Public timeline feed stream"
+            }
+          ]
+        },
+        {
+          "name": "sync_op",
+          "crate": "nodus-sync-protocol",
+          "summary": "Mutation kind carried on delta_event",
+          "entries": [
+            {
+              "name": "upsert",
+              "value": 0,
+              "summary": "Create or update entity state"
+            },
+            {
+              "name": "delete",
+              "value": 1,
+              "summary": "Explicit removal"
+            },
+            {
+              "name": "tombstone",
+              "value": 2,
+              "summary": "Versioned tombstone preserving deletion"
+            },
+            {
+              "name": "counters",
+              "value": 3,
+              "summary": "Coalesced interaction counter update"
+            }
+          ]
+        },
+        {
+          "name": "entity_kind",
+          "crate": "nodus-sync-protocol",
+          "summary": "Entity discriminator for versions and reconciliation buckets",
+          "entries": [
+            {
+              "name": "status",
+              "value": 0,
+              "summary": "Public status or note"
+            },
+            {
+              "name": "account",
+              "value": 1,
+              "summary": "Public actor profile"
+            },
+            {
+              "name": "thread",
+              "value": 2,
+              "summary": "Public thread"
+            },
+            {
+              "name": "graph",
+              "value": 3,
+              "summary": "Public relationship edge"
+            },
+            {
+              "name": "group",
+              "value": 4,
+              "summary": "Public feed group"
+            },
+            {
+              "name": "library",
+              "value": 5,
+              "summary": "Public library"
+            },
+            {
+              "name": "emoji",
+              "value": 6,
+              "summary": "Custom emoji"
+            }
+          ]
+        },
+        {
+          "name": "filter_mode",
+          "crate": "nodus-sync-protocol",
+          "summary": "Scope matching mode on leases, snapshots, and reconciliation",
+          "entries": [
+            {
+              "name": "watch",
+              "value": 0,
+              "summary": "Match only listed actor and entity URIs"
+            },
+            {
+              "name": "instance_public",
+              "value": 1,
+              "summary": "Match all policy-permitted public entities"
+            }
+          ]
+        },
+        {
+          "name": "gap_action",
+          "crate": "nodus-sync-protocol",
+          "summary": "Recovery directive carried inside stream_gap",
+          "entries": [
+            {
+              "name": "pull_delta",
+              "value": 0,
+              "summary": "Fill missed range via POST /delta"
+            },
+            {
+              "name": "reconcile",
+              "value": 1,
+              "summary": "Execute Level 1 SHA-256 reconciliation"
+            }
+          ]
+        },
+        {
+          "name": "sync_error_code",
+          "crate": "nodus-sync-protocol",
+          "summary": "Canonical non-2xx NSP error codes",
+          "entries": [
+            {
+              "name": "invalid_request",
+              "value": 0,
+              "summary": "Malformed JSON or missing fields"
+            },
+            {
+              "name": "invalid_range",
+              "value": 1,
+              "summary": "after_seq exceeds up_to_seq"
+            },
+            {
+              "name": "signature_invalid",
+              "value": 2,
+              "summary": "HTTP Signature or Digest failure"
+            },
+            {
+              "name": "clock_skew",
+              "value": 3,
+              "summary": "Missing or stale Date header"
+            },
+            {
+              "name": "peer_suspended",
+              "value": 4,
+              "summary": "Peer domain is blocked"
+            },
+            {
+              "name": "scope_denied",
+              "value": 5,
+              "summary": "Requested scope not granted"
+            },
+            {
+              "name": "policy_denied",
+              "value": 6,
+              "summary": "Blocked by full_sync_policy"
+            },
+            {
+              "name": "lease_not_found",
+              "value": 7,
+              "summary": "Unknown or unowned lease"
+            },
+            {
+              "name": "lease_limit_reached",
+              "value": 8,
+              "summary": "Active lease cap exceeded"
+            },
+            {
+              "name": "stream_limit_reached",
+              "value": 9,
+              "summary": "Active stream cap exceeded"
+            },
+            {
+              "name": "cursor_expired",
+              "value": 10,
+              "summary": "after_seq older than log_floor_seq"
+            },
+            {
+              "name": "lease_expired",
+              "value": 11,
+              "summary": "Lease expired or revoked"
+            },
+            {
+              "name": "unsupported_version",
+              "value": 12,
+              "summary": "Unsupported protocol version"
+            },
+            {
+              "name": "limit_exceeded",
+              "value": 13,
+              "summary": "Batch or filter size exceeds policy"
+            },
+            {
+              "name": "rate_limited",
+              "value": 14,
+              "summary": "Honor Retry-After cooldown"
+            },
+            {
+              "name": "peer_paused",
+              "value": 15,
+              "summary": "Domain pause active"
+            },
+            {
+              "name": "sync_unavailable",
+              "value": 16,
+              "summary": "Transient provider storage failure"
+            }
+          ]
+        }
+      ],
+      "messages": [
+        {
+          "name": "transport_caps",
+          "crate": "nodus-sync-protocol",
+          "summary": "Transport capabilities advertised in sync_manifest",
+          "fields": [
+            {
+              "name": "http3",
+              "type": "bool",
+              "optional": false,
+              "summary": "Edge proxy supports HTTP/3 (QUIC)"
+            },
+            {
+              "name": "http2",
+              "type": "bool",
+              "optional": false,
+              "summary": "Supports HTTP/2"
+            },
+            {
+              "name": "sse",
+              "type": "bool",
+              "optional": false,
+              "summary": "Supports Server-Sent Events stream"
+            },
+            {
+              "name": "websocket",
+              "type": "bool",
+              "optional": false,
+              "summary": "Supports WebSocket upgrade"
+            },
+            {
+              "name": "rfc9220_ws_over_h3",
+              "type": "bool",
+              "optional": false,
+              "summary": "Supports RFC 9220 WebSocket over HTTP/3"
+            },
+            {
+              "name": "alt_svc",
+              "type": "string",
+              "optional": true,
+              "summary": "Alt-Svc header value when HTTP/3 is active"
+            }
+          ]
+        },
+        {
+          "name": "sync_endpoints",
+          "crate": "nodus-sync-protocol",
+          "summary": "Endpoint paths advertised in sync_manifest",
+          "fields": [
+            {
+              "name": "leases",
+              "type": "string",
+              "optional": false,
+              "summary": "Base path for lease lifecycle endpoints"
+            },
+            {
+              "name": "delta",
+              "type": "string",
+              "optional": false,
+              "summary": "Path for coalesced delta catch-up"
+            },
+            {
+              "name": "stream",
+              "type": "string",
+              "optional": false,
+              "summary": "Path for live SSE/WS stream"
+            },
+            {
+              "name": "snapshot",
+              "type": "string",
+              "optional": false,
+              "summary": "Path for cold-start snapshot pagination"
+            },
+            {
+              "name": "reconcile_check",
+              "type": "string",
+              "optional": false,
+              "summary": "Path for 1-RTT version check"
+            },
+            {
+              "name": "reconcile_buckets",
+              "type": "string",
+              "optional": false,
+              "summary": "Path for SHA-256 bucket digests"
+            },
+            {
+              "name": "reconcile_inventory",
+              "type": "string",
+              "optional": false,
+              "summary": "Path for mismatched bucket inventory"
+            },
+            {
+              "name": "fetch",
+              "type": "string",
+              "optional": false,
+              "summary": "Path for targeted entity fetch"
+            }
+          ]
+        },
+        {
+          "name": "sync_policy",
+          "crate": "nodus-sync-protocol",
+          "summary": "Operational limits advertised in sync_manifest",
+          "fields": [
+            {
+              "name": "full_sync_policy",
+              "type": "ref",
+              "ref": "full_sync_policy",
+              "optional": false,
+              "summary": "Access rule for instance_public leases"
+            },
+            {
+              "name": "event_retention_secs",
+              "type": "uint64",
+              "optional": false,
+              "summary": "Retained event log window (default 604800)"
+            },
+            {
+              "name": "interactions_coalesce_ms",
+              "type": "uint64",
+              "optional": false,
+              "summary": "Global dirty-status grouping window (default 3000)"
+            },
+            {
+              "name": "default_batch_window_ms",
+              "type": "uint64",
+              "optional": false,
+              "summary": "Default live batch delay (0 for instant fan-out)"
+            },
+            {
+              "name": "max_batch_window_ms",
+              "type": "uint64",
+              "optional": false,
+              "summary": "Maximum allowed live batch delay"
+            },
+            {
+              "name": "default_lease_ttl_secs",
+              "type": "uint64",
+              "optional": false,
+              "summary": "Default lease TTL (default 86400)"
+            },
+            {
+              "name": "max_lease_ttl_secs",
+              "type": "uint64",
+              "optional": false,
+              "summary": "Maximum lease TTL (default 604800)"
+            },
+            {
+              "name": "max_active_leases_per_peer",
+              "type": "uint",
+              "optional": false,
+              "summary": "Max concurrent leases per peer domain"
+            },
+            {
+              "name": "max_active_streams_per_peer",
+              "type": "uint",
+              "optional": false,
+              "summary": "Max concurrent SSE/WS streams per peer"
+            },
+            {
+              "name": "max_watched_actors",
+              "type": "uint",
+              "optional": false,
+              "summary": "Max watched actor URIs per lease"
+            },
+            {
+              "name": "max_watched_entities",
+              "type": "uint",
+              "optional": false,
+              "summary": "Max watched entity URIs per lease"
+            },
+            {
+              "name": "max_delta_events",
+              "type": "uint",
+              "optional": false,
+              "summary": "Max events per delta page"
+            },
+            {
+              "name": "max_snapshot_page",
+              "type": "uint",
+              "optional": false,
+              "summary": "Max items per snapshot page"
+            },
+            {
+              "name": "max_fetch_items",
+              "type": "uint",
+              "optional": false,
+              "summary": "Upper bound on items per fetch call"
+            },
+            {
+              "name": "max_reconcile_check_items",
+              "type": "uint",
+              "optional": false,
+              "summary": "Upper bound on items per reconcile/check call"
+            }
+          ]
+        },
+        {
+          "name": "sync_manifest",
+          "crate": "nodus-sync-protocol",
+          "summary": "Discovery document returned by GET /.well-known/nodus-sync",
+          "fields": [
+            {
+              "name": "protocol",
+              "type": "string",
+              "optional": false,
+              "summary": "Constant nodus.sync.v1"
+            },
+            {
+              "name": "conformance",
+              "type": "array",
+              "element": "conformance_level",
+              "optional": false,
+              "summary": "Supported conformance levels"
+            },
+            {
+              "name": "instance",
+              "type": "string",
+              "optional": false,
+              "summary": "Canonical HTTPS base URL"
+            },
+            {
+              "name": "origin_host",
+              "type": "string",
+              "optional": false,
+              "summary": "Authoritative federation host"
+            },
+            {
+              "name": "transports",
+              "type": "ref",
+              "ref": "transport_caps",
+              "optional": false,
+              "summary": "Supported transport capabilities"
+            },
+            {
+              "name": "scopes",
+              "type": "array",
+              "element": "sync_scope",
+              "optional": false,
+              "summary": "Supported public scopes"
+            },
+            {
+              "name": "policy",
+              "type": "ref",
+              "ref": "sync_policy",
+              "optional": false,
+              "summary": "Provider operational policy"
+            },
+            {
+              "name": "endpoints",
+              "type": "ref",
+              "ref": "sync_endpoints",
+              "optional": false,
+              "summary": "API endpoint paths"
+            },
+            {
+              "name": "log_floor_seq",
+              "type": "uint64",
+              "optional": false,
+              "summary": "Oldest retained event sequence"
+            },
+            {
+              "name": "log_head_seq",
+              "type": "uint64",
+              "optional": false,
+              "summary": "Newest committed event sequence"
+            }
+          ]
+        },
+        {
+          "name": "sync_filter",
+          "crate": "nodus-sync-protocol",
+          "summary": "Subscription filter evaluated on both live fan-out and historical queries",
+          "fields": [
+            {
+              "name": "mode",
+              "type": "ref",
+              "ref": "filter_mode",
+              "optional": false,
+              "summary": "watch or instance_public"
+            },
+            {
+              "name": "actors",
+              "type": "array",
+              "element": "string",
+              "optional": false,
+              "summary": "Watched actor URIs in watch mode"
+            },
+            {
+              "name": "entities",
+              "type": "array",
+              "element": "string",
+              "optional": false,
+              "summary": "Watched entity URIs in watch mode"
+            },
+            {
+              "name": "origin_only",
+              "type": "bool",
+              "optional": false,
+              "summary": "Export only entities whose origin_host equals publisher"
+            },
+            {
+              "name": "include_replies",
+              "type": "bool",
+              "optional": false,
+              "summary": "Include reply statuses"
+            },
+            {
+              "name": "include_reblogs",
+              "type": "bool",
+              "optional": false,
+              "summary": "Include reblog statuses"
+            },
+            {
+              "name": "exclude_tags",
+              "type": "array",
+              "element": "string",
+              "optional": false,
+              "summary": "Case-insensitive excluded hashtags"
+            }
+          ]
+        },
+        {
+          "name": "sync_lease",
+          "crate": "nodus-sync-protocol",
+          "summary": "Active subscription lease state",
+          "fields": [
+            {
+              "name": "lease_id",
+              "type": "string",
+              "optional": false,
+              "summary": "Opaque nsp_ prefixed ULID"
+            },
+            {
+              "name": "peer_domain",
+              "type": "string",
+              "optional": false,
+              "summary": "Verified subscriber domain"
+            },
+            {
+              "name": "granted_scopes",
+              "type": "array",
+              "element": "sync_scope",
+              "optional": false,
+              "summary": "Approved scopes"
+            },
+            {
+              "name": "denied_scopes",
+              "type": "array",
+              "element": "sync_scope",
+              "optional": false,
+              "summary": "Denied scopes"
+            },
+            {
+              "name": "filter",
+              "type": "ref",
+              "ref": "sync_filter",
+              "optional": false,
+              "summary": "Active event filter"
+            },
+            {
+              "name": "batch_window_ms",
+              "type": "uint64",
+              "optional": false,
+              "summary": "Live batch delay (0 for instant)"
+            },
+            {
+              "name": "suppress_ap_push",
+              "type": "bool",
+              "optional": false,
+              "summary": "Skip redundant public AP pushes while active"
+            },
+            {
+              "name": "created_at",
+              "type": "timestamp",
+              "optional": false,
+              "summary": "Lease creation timestamp"
+            },
+            {
+              "name": "expires_at",
+              "type": "timestamp",
+              "optional": false,
+              "summary": "Lease expiry timestamp"
+            },
+            {
+              "name": "cursor_seq",
+              "type": "uint64",
+              "optional": false,
+              "summary": "Last acknowledged sequence watermark"
+            }
+          ]
+        },
+        {
+          "name": "delta_event",
+          "crate": "nodus-sync-protocol",
+          "summary": "Single ordered mutation event emitted by the provider",
+          "fields": [
+            {
+              "name": "seq",
+              "type": "uint64",
+              "optional": false,
+              "summary": "Monotonic log sequence number"
+            },
+            {
+              "name": "occurred_at",
+              "type": "timestamp",
+              "optional": false,
+              "summary": "Commit timestamp"
+            },
+            {
+              "name": "scope",
+              "type": "ref",
+              "ref": "sync_scope",
+              "optional": false,
+              "summary": "Event scope"
+            },
+            {
+              "name": "op",
+              "type": "ref",
+              "ref": "sync_op",
+              "optional": false,
+              "summary": "Mutation operation"
+            },
+            {
+              "name": "entity_kind",
+              "type": "ref",
+              "ref": "entity_kind",
+              "optional": false,
+              "summary": "Entity discriminator"
+            },
+            {
+              "name": "entity_uri",
+              "type": "string",
+              "optional": false,
+              "summary": "Canonical entity URI"
+            },
+            {
+              "name": "actor_uri",
+              "type": "string",
+              "optional": true,
+              "summary": "Author actor URI"
+            },
+            {
+              "name": "origin_host",
+              "type": "string",
+              "optional": false,
+              "summary": "Authoritative host"
+            },
+            {
+              "name": "version",
+              "type": "uint64",
+              "optional": false,
+              "summary": "Monotonic per-entity version"
+            },
+            {
+              "name": "payload",
+              "type": "json",
+              "optional": false,
+              "summary": "Public JSON payload or minimal tombstone"
+            }
+          ]
+        },
+        {
+          "name": "delta_batch",
+          "crate": "nodus-sync-protocol",
+          "summary": "Live stream envelope preserving per-peer prev_to_seq continuity",
+          "fields": [
+            {
+              "name": "lease_id",
+              "type": "string",
+              "optional": false,
+              "summary": "Target lease identifier"
+            },
+            {
+              "name": "from_seq",
+              "type": "uint64",
+              "optional": false,
+              "summary": "First event sequence in batch"
+            },
+            {
+              "name": "to_seq",
+              "type": "uint64",
+              "optional": false,
+              "summary": "Last event sequence in batch"
+            },
+            {
+              "name": "prev_to_seq",
+              "type": "uint64",
+              "optional": false,
+              "summary": "Previous batch to_seq emitted to this peer"
+            },
+            {
+              "name": "coalesced",
+              "type": "bool",
+              "optional": false,
+              "summary": "Whether redundant updates were collapsed"
+            },
+            {
+              "name": "events",
+              "type": "array",
+              "element": "delta_event",
+              "optional": false,
+              "summary": "Ordered events"
+            }
+          ]
+        },
+        {
+          "name": "bucket_digest",
+          "crate": "nodus-sync-protocol",
+          "summary": "SHA-256 summary of sorted (entity_uri, version) pairs in one bucket",
+          "fields": [
+            {
+              "name": "bucket",
+              "type": "uint",
+              "optional": false,
+              "summary": "Deterministic SHA-256 bucket index"
+            },
+            {
+              "name": "count",
+              "type": "uint64",
+              "optional": false,
+              "summary": "Unique entity count in bucket"
+            },
+            {
+              "name": "digest",
+              "type": "string",
+              "optional": false,
+              "summary": "Lowercase hex SHA-256 digest"
+            }
+          ]
+        },
+        {
+          "name": "inventory_entry",
+          "crate": "nodus-sync-protocol",
+          "summary": "Lightweight version entry returned during reconciliation",
+          "fields": [
+            {
+              "name": "entity_kind",
+              "type": "ref",
+              "ref": "entity_kind",
+              "optional": false,
+              "summary": "Entity discriminator"
+            },
+            {
+              "name": "entity_uri",
+              "type": "string",
+              "optional": false,
+              "summary": "Canonical entity URI"
+            },
+            {
+              "name": "version",
+              "type": "uint64",
+              "optional": false,
+              "summary": "Current entity version"
+            }
+          ]
+        },
+        {
+          "name": "fetch_item_ref",
+          "crate": "nodus-sync-protocol",
+          "summary": "Entity reference without version or payload",
+          "fields": [
+            {
+              "name": "entity_kind",
+              "type": "ref",
+              "ref": "entity_kind",
+              "optional": false,
+              "summary": "Entity discriminator"
+            },
+            {
+              "name": "entity_uri",
+              "type": "string",
+              "optional": false,
+              "summary": "Canonical entity URI"
+            }
+          ]
+        },
+        {
+          "name": "fetch_entity",
+          "crate": "nodus-sync-protocol",
+          "summary": "Hydrated public entity or tombstone returned by POST /fetch",
+          "fields": [
+            {
+              "name": "entity_kind",
+              "type": "ref",
+              "ref": "entity_kind",
+              "optional": false,
+              "summary": "Entity discriminator"
+            },
+            {
+              "name": "entity_uri",
+              "type": "string",
+              "optional": false,
+              "summary": "Canonical entity URI"
+            },
+            {
+              "name": "actor_uri",
+              "type": "string",
+              "optional": true,
+              "summary": "Author actor URI"
+            },
+            {
+              "name": "origin_host",
+              "type": "string",
+              "optional": false,
+              "summary": "Authoritative host"
+            },
+            {
+              "name": "version",
+              "type": "uint64",
+              "optional": false,
+              "summary": "Entity version"
+            },
+            {
+              "name": "tombstoned",
+              "type": "bool",
+              "optional": false,
+              "summary": "True if entity has been deleted"
+            },
+            {
+              "name": "payload",
+              "type": "json",
+              "optional": false,
+              "summary": "Public payload or null when tombstoned"
+            }
+          ]
+        },
+        {
+          "name": "sync_error_body",
+          "crate": "nodus-sync-protocol",
+          "summary": "Canonical non-2xx JSON error envelope",
+          "fields": [
+            {
+              "name": "error",
+              "type": "string",
+              "optional": false,
+              "summary": "Human-readable diagnostic"
+            },
+            {
+              "name": "code",
+              "type": "ref",
+              "ref": "sync_error_code",
+              "optional": false,
+              "summary": "Machine-readable error code"
+            },
+            {
+              "name": "retry_after_secs",
+              "type": "uint64",
+              "optional": true,
+              "summary": "Cooldown seconds for 429/503"
+            },
+            {
+              "name": "log_floor_seq",
+              "type": "uint64",
+              "optional": true,
+              "summary": "Current floor on cursor_expired"
+            },
+            {
+              "name": "log_head_seq",
+              "type": "uint64",
+              "optional": true,
+              "summary": "Current head sequence"
+            },
+            {
+              "name": "recovery",
+              "type": "string",
+              "optional": true,
+              "summary": "Recommended recovery hint (e.g. reconcile)"
+            }
+          ]
+        }
+      ],
+      "interfaces": []
+    },
+    {
+      "name": "nodus_sync_dedup_contract",
+      "tree": "nodus-sync",
+      "enums": [],
+      "messages": [],
+      "interfaces": [
+        {
+          "name": "nodus_sync_dedup",
+          "kind": "http",
+          "crate": "nodus-sync-provider",
+          "version": 1,
+          "summary": "Authenticated Level 1 reconciliation endpoints requiring no lease or event log",
+          "requests": [
+            {
+              "name": "reconcile_check",
+              "method": "POST",
+              "path": "/federation/sync/v1/reconcile/check",
+              "returns": "json",
+              "errors": "sync_error_body",
+              "summary": "1-RTT version-vector check classifying items as unchanged, changed, deleted, or missing",
+              "args": [
+                {
+                  "name": "items",
+                  "type": "array",
+                  "element": "inventory_entry",
+                  "optional": false,
+                  "summary": "Peer items with last-seen versions"
+                }
+              ]
+            },
+            {
+              "name": "reconcile_buckets",
+              "method": "POST",
+              "path": "/federation/sync/v1/reconcile/buckets",
+              "returns": "json",
+              "errors": "sync_error_body",
+              "summary": "Return deterministic SHA-256 digests for non-empty buckets within scope and filter",
+              "args": [
+                {
+                  "name": "scope",
+                  "type": "ref",
+                  "ref": "sync_scope",
+                  "optional": false,
+                  "summary": "Target public scope"
+                },
+                {
+                  "name": "filter",
+                  "type": "ref",
+                  "ref": "sync_filter",
+                  "optional": false,
+                  "summary": "Origin or watch filter"
+                },
+                {
+                  "name": "bucket_count",
+                  "type": "uint",
+                  "optional": true,
+                  "summary": "Bucket count (default 256, max 4096)"
+                }
+              ]
+            },
+            {
+              "name": "reconcile_inventory",
+              "method": "POST",
+              "path": "/federation/sync/v1/reconcile/inventory",
+              "returns": "json",
+              "errors": "sync_error_body",
+              "summary": "Return lightweight (entity_kind, entity_uri, version) entries for mismatched buckets only",
+              "args": [
+                {
+                  "name": "scope",
+                  "type": "ref",
+                  "ref": "sync_scope",
+                  "optional": false,
+                  "summary": "Target public scope"
+                },
+                {
+                  "name": "filter",
+                  "type": "ref",
+                  "ref": "sync_filter",
+                  "optional": false,
+                  "summary": "Origin or watch filter"
+                },
+                {
+                  "name": "bucket_count",
+                  "type": "uint",
+                  "optional": false,
+                  "summary": "Bucket count agreed in reconcile_buckets"
+                },
+                {
+                  "name": "buckets",
+                  "type": "array",
+                  "element": "uint",
+                  "optional": false,
+                  "summary": "Mismatched bucket indices"
+                }
+              ]
+            },
+            {
+              "name": "fetch_entities",
+              "method": "POST",
+              "path": "/federation/sync/v1/fetch",
+              "returns": "json",
+              "errors": "sync_error_body",
+              "summary": "Hydrate only missing or outdated public entities and tombstones",
+              "args": [
+                {
+                  "name": "items",
+                  "type": "array",
+                  "element": "fetch_item_ref",
+                  "optional": false,
+                  "summary": "Entity references to hydrate"
+                }
+              ]
+            }
+          ],
+          "events": []
+        }
+      ]
+    },
+    {
+      "name": "nodus_sync_stream_contract",
+      "tree": "nodus-sync",
+      "enums": [],
+      "messages": [],
+      "interfaces": [
+        {
+          "name": "nodus_sync_stream",
+          "kind": "stream",
+          "crate": "nodus-sync-provider",
+          "version": 1,
+          "summary": "Authenticated Level 2 endpoints backed by sync_lease and the 7-day sync_event log",
+          "requests": [
+            {
+              "name": "create_lease",
+              "method": "POST",
+              "path": "/federation/sync/v1/leases",
+              "returns": "sync_lease",
+              "errors": "sync_error_body",
+              "summary": "Open a scoped subscription lease with optional suppress_ap_push",
+              "args": [
+                {
+                  "name": "requested_scopes",
+                  "type": "array",
+                  "element": "sync_scope",
+                  "optional": false,
+                  "summary": "Requested public scopes"
+                },
+                {
+                  "name": "filter",
+                  "type": "ref",
+                  "ref": "sync_filter",
+                  "optional": false,
+                  "summary": "Watch or instance_public filter"
+                },
+                {
+                  "name": "requested_ttl_secs",
+                  "type": "uint64",
+                  "optional": true,
+                  "summary": "Desired lease TTL"
+                },
+                {
+                  "name": "suppress_ap_push",
+                  "type": "bool",
+                  "optional": false,
+                  "summary": "Suppress redundant public AP pushes while active"
+                }
+              ]
+            },
+            {
+              "name": "get_lease",
+              "method": "GET",
+              "path": "/federation/sync/v1/leases/{lease_id}",
+              "returns": "sync_lease",
+              "errors": "sync_error_body",
+              "summary": "Read an owned lease and its current cursor watermark",
+              "args": [
+                {
+                  "name": "lease_id",
+                  "type": "string",
+                  "optional": false,
+                  "summary": "Target lease identifier"
+                }
+              ]
+            },
+            {
+              "name": "patch_lease",
+              "method": "PATCH",
+              "path": "/federation/sync/v1/leases/{lease_id}",
+              "returns": "sync_lease",
+              "errors": "sync_error_body",
+              "summary": "Renew TTL or update scopes, filter, or AP suppression in place",
+              "args": [
+                {
+                  "name": "lease_id",
+                  "type": "string",
+                  "optional": false,
+                  "summary": "Target lease identifier"
+                },
+                {
+                  "name": "filter",
+                  "type": "ref",
+                  "ref": "sync_filter",
+                  "optional": true,
+                  "summary": "Updated filter"
+                },
+                {
+                  "name": "requested_ttl_secs",
+                  "type": "uint64",
+                  "optional": true,
+                  "summary": "Extended TTL"
+                }
+              ]
+            },
+            {
+              "name": "delete_lease",
+              "method": "DELETE",
+              "path": "/federation/sync/v1/leases/{lease_id}",
+              "errors": "sync_error_body",
+              "summary": "Revoke an active lease and resume standard ActivityPub pushes",
+              "args": [
+                {
+                  "name": "lease_id",
+                  "type": "string",
+                  "optional": false,
+                  "summary": "Target lease identifier"
+                }
+              ]
+            },
+            {
+              "name": "pull_delta",
+              "method": "POST",
+              "path": "/federation/sync/v1/delta",
+              "returns": "json",
+              "errors": "sync_error_body",
+              "summary": "Fetch a bounded, optionally coalesced historical event range",
+              "args": [
+                {
+                  "name": "lease_id",
+                  "type": "string",
+                  "optional": false,
+                  "summary": "Owned active lease"
+                },
+                {
+                  "name": "after_seq",
+                  "type": "uint64",
+                  "optional": false,
+                  "summary": "Exclusive starting sequence"
+                },
+                {
+                  "name": "up_to_seq",
+                  "type": "uint64",
+                  "optional": true,
+                  "summary": "Inclusive upper sequence bound"
+                },
+                {
+                  "name": "coalesce",
+                  "type": "bool",
+                  "optional": false,
+                  "summary": "Collapse redundant upserts/counters (default true)"
+                }
+              ]
+            },
+            {
+              "name": "open_stream",
+              "method": "GET",
+              "path": "/federation/sync/v1/stream",
+              "errors": "sync_error_body",
+              "summary": "Open live SSE or WebSocket upgrade stream anchored at after_seq or Last-Event-ID",
+              "args": [
+                {
+                  "name": "lease_id",
+                  "type": "string",
+                  "optional": false,
+                  "summary": "Owned active lease"
+                },
+                {
+                  "name": "after_seq",
+                  "type": "uint64",
+                  "optional": true,
+                  "summary": "Resume cursor"
+                }
+              ]
+            },
+            {
+              "name": "pull_snapshot",
+              "method": "POST",
+              "path": "/federation/sync/v1/snapshot",
+              "returns": "json",
+              "errors": "sync_error_body",
+              "summary": "Paginate public-only baseline state anchored at snapshot_seq",
+              "args": [
+                {
+                  "name": "lease_id",
+                  "type": "string",
+                  "optional": false,
+                  "summary": "Owned active lease"
+                },
+                {
+                  "name": "scope",
+                  "type": "ref",
+                  "ref": "sync_scope",
+                  "optional": false,
+                  "summary": "Target public scope"
+                },
+                {
+                  "name": "snapshot_seq",
+                  "type": "uint64",
+                  "optional": true,
+                  "summary": "Anchor captured from first page"
+                }
+              ]
+            }
+          ],
+          "events": [
+            {
+              "name": "stream_batch",
+              "summary": "Live delta_batch SSE/WS frame carrying pre-serialized event JSON",
+              "args": [
+                {
+                  "name": "batch",
+                  "type": "ref",
+                  "ref": "delta_batch",
+                  "optional": false,
+                  "summary": "Continuity-chained live batch"
+                }
+              ]
+            },
+            {
+              "name": "stream_gap",
+              "summary": "Provider overflow notice instructing pull_delta or reconcile",
+              "args": [
+                {
+                  "name": "action",
+                  "type": "ref",
+                  "ref": "gap_action",
+                  "optional": false,
+                  "summary": "Recommended recovery action"
+                },
+                {
+                  "name": "missed_from_seq",
+                  "type": "uint64",
+                  "optional": false,
+                  "summary": "First dropped sequence"
+                },
+                {
+                  "name": "missed_to_seq",
+                  "type": "uint64",
+                  "optional": false,
+                  "summary": "Last dropped sequence"
+                }
+              ]
+            },
+            {
+              "name": "stream_heartbeat",
+              "summary": "15s keep-alive carrying head_seq for drift detection",
+              "args": [
+                {
+                  "name": "head_seq",
+                  "type": "uint64",
+                  "optional": false,
+                  "summary": "Current provider log head"
+                },
+                {
+                  "name": "ts",
+                  "type": "timestamp",
+                  "optional": false,
+                  "summary": "Server UTC timestamp"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "relations": [
+    {
+      "name": "nodus_sync_dedup_rules",
+      "exchanges": [
+        {
+          "name": "check_ex",
+          "request": "nodus_sync_dedup.reconcile_check",
+          "answer": [
+            "sync_error_body"
+          ],
+          "ordering": "stateless",
+          "idempotent": true,
+          "summary": "Single-RTT check suitable for lightweight caches and periodic polls."
+        },
+        {
+          "name": "buckets_ex",
+          "request": "nodus_sync_dedup.reconcile_buckets",
+          "answer": [
+            "sync_error_body"
+          ],
+          "ordering": "stateless",
+          "idempotent": true,
+          "summary": "Deterministic SHA-256 bucket digests sorted by entity_uri so scan order never affects equality."
+        },
+        {
+          "name": "inventory_ex",
+          "request": "nodus_sync_dedup.reconcile_inventory",
+          "answer": [
+            "sync_error_body"
+          ],
+          "ordering": "stateless",
+          "idempotent": true,
+          "summary": "Issued only for bucket indices whose count or digest differed from local state."
+        },
+        {
+          "name": "fetch_ex",
+          "request": "nodus_sync_dedup.fetch_entities",
+          "answer": [
+            "fetch_entity"
+          ],
+          "ordering": "stateless",
+          "idempotent": true,
+          "summary": "Chunked to provider max_fetch_items; returns tombstoned stubs for deleted URIs."
+        }
+      ]
+    },
+    {
+      "name": "nodus_sync_stream_rules",
+      "exchanges": [
+        {
+          "name": "create_lease_ex",
+          "request": "nodus_sync_stream.create_lease",
+          "answer": [
+            "sync_lease",
+            "sync_error_body"
+          ],
+          "ordering": "per_peer",
+          "idempotent": false,
+          "summary": "Enforces full_sync_policy allowlist and max_active_leases_per_peer."
+        },
+        {
+          "name": "delta_ex",
+          "request": "nodus_sync_stream.pull_delta",
+          "answer": [
+            "delta_event",
+            "sync_error_body"
+          ],
+          "ordering": "per_lease_seq",
+          "idempotent": true,
+          "summary": "Returns coalesced mutations by default; emits 410 cursor_expired when after_seq < log_floor_seq."
+        },
+        {
+          "name": "stream_ex",
+          "request": "nodus_sync_stream.open_stream",
+          "answer": [
+            "nodus_sync_stream.stream_batch",
+            "nodus_sync_stream.stream_gap",
+            "nodus_sync_stream.stream_heartbeat"
+          ],
+          "ordering": "per_lease_seq",
+          "idempotent": true,
+          "summary": "Instant serialize-once multiplexed delivery over SSE or WebSocket upgrade."
+        },
+        {
+          "name": "snapshot_ex",
+          "request": "nodus_sync_stream.pull_snapshot",
+          "answer": [
+            "sync_error_body"
+          ],
+          "ordering": "snapshot_anchored",
+          "idempotent": true,
+          "summary": "Captures snapshot_seq on page 1 and echoes it through all remaining scopes."
+        }
+      ]
+    }
+  ],
+  "invariants": [
+    {
+      "id": "INV-AP-01",
+      "book": "Protocols",
+      "severity": "must",
+      "title": "Digest Before Signature Verification",
+      "verify": "nodus-server-federation::prepare unit tests verify digest check and clock skew before key lookup.",
+      "statement": "Inbound inbox HTTP Signatures must verify body `SHA-256` digest in constant time and reject stale `Date` headers before performing key lookups or network fetches."
+    },
+    {
+      "id": "INV-AP-02",
+      "book": "Protocols",
+      "severity": "must",
+      "title": "Control Activities Stay on ActivityPub",
+      "verify": "nodus-server-store::delivery::tests::ap_scope_mapping_only_suppresses_public_content_activities.",
+      "statement": "`Follow`, `Accept`, `Reject`, `Block`, `Flag`, `Move`, `Undo`, and all non-public posts (DMs, followers-only) must never be suppressed from ActivityPub delivery."
+    },
+    {
+      "id": "INV-BE-01",
+      "book": "Backend",
+      "severity": "must",
+      "title": "Edition 2021 and Zero Warnings",
+      "verify": "CI runs cargo fmt --check and cargo clippy --workspace --lib --bins -- -D warnings on nodus-backend.",
+      "statement": "`nodus-backend` must compile cleanly on Rust edition 2021 with zero compiler or clippy warnings under `-D warnings`."
+    },
+    {
+      "id": "INV-BE-02",
+      "book": "Backend",
+      "severity": "must",
+      "title": "API Never Names SQL Tables",
+      "verify": "All SQL queries and transactions live inside nodus-backend/crates/store.",
+      "statement": "All SQL queries and schema transactions must remain encapsulated inside `nodus-backend/crates/store/`."
+    },
+    {
+      "id": "INV-FED-01",
+      "book": "Protocols",
+      "severity": "must",
+      "title": "Per-Host Backfill Politeness",
+      "verify": "backfill/graph.rs host serialization + sync-listener::client::tests::retry_after_is_clamped_to_polite_bounds.",
+      "statement": "Background remote graph walks must serialize to at most 1 active walk per host, delay 1.2s between pages, and honor 429/503 Retry-After cooldowns clamped to 30s..=900s."
+    },
+    {
+      "id": "INV-FED-02",
+      "book": "Protocols",
+      "severity": "must",
+      "title": "No Premature Graph Diff-Stop",
+      "verify": "account_graph_backfill.completed_at IS NOT NULL checked before any diff-stop.",
+      "statement": "Remote follower/following backfill must not diff-stop on overlapping pages until `account_graph_backfill.completed_at IS NOT NULL`."
+    },
+    {
+      "id": "INV-HOST-01",
+      "book": "Hosting",
+      "severity": "must",
+      "title": "Private AIO Control Port",
+      "verify": "nodus-aio binds 127.0.0.1:8080; Docker socket control plane is never published externally.",
+      "statement": "The `nodus-aio` master UI and Docker socket control plane must stay bound to loopback or behind operator-authenticated ingress."
+    },
+    {
+      "id": "INV-HOST-02",
+      "book": "Hosting",
+      "severity": "must",
+      "title": "Trusted Proxy Client IP Extraction",
+      "verify": "nodus-auth reads forwarded client IP headers strictly from NODUS_TRUSTED_PROXIES.",
+      "statement": "Forwarded client IP headers are only honored from addresses explicitly listed in `NODUS_TRUSTED_PROXIES`."
+    },
+    {
+      "id": "INV-HOST-03",
+      "book": "Hosting",
+      "severity": "must",
+      "title": "Forward-Only Readiness Gate",
+      "verify": "Store::ready() checks SELECT 1 and zero pending/failed rows in _sqlx_migrations.",
+      "statement": "`/readyz` returns HTTP 503 whenever Postgres is unreachable or `_sqlx_migrations` has any unapplied or failed row."
+    },
+    {
+      "id": "INV-SDK-01",
+      "book": "Frontend & SDK",
+      "severity": "must",
+      "title": "Canonical nodus-protocol Consumption",
+      "verify": "nodus-web depends directly on nodus-protocol with zero direct nodus-mastodon references.",
+      "statement": "`nodus-web` consumes `nodus-protocol` directly with zero direct `nodus-mastodon` references while preserving full Mastodon and Misskey compatibility through SDK adapters."
+    },
+    {
+      "id": "INV-SYNC-01",
+      "book": "Protocols",
+      "severity": "must",
+      "title": "Public-Only Sync Surface",
+      "verify": "crates/store/src/sync.rs enforces visibility='public', deleted_at IS NULL, public groups; sync_emit.rs guards writes.",
+      "statement": "Non-public statuses (unlisted, private, direct, private groups, private libraries) and moderation/notification state must never appear in `sync_event`, `/snapshot`, `/reconcile/*`, or `/fetch`."
+    },
+    {
+      "id": "INV-SYNC-02",
+      "book": "Protocols",
+      "severity": "must",
+      "title": "Origin-Only Anti-Loop Default",
+      "verify": "nodus-sync-protocol::types::tests::filter_respects_origin_only_and_watch_lists + sync-provider allowlist test.",
+      "statement": "`instance_public` leases default to `origin_only: true` and export only entities authored on the publisher domain unless an operator explicitly approves relay mode."
+    },
+    {
+      "id": "INV-SYNC-03",
+      "book": "Protocols",
+      "severity": "must",
+      "title": "Monotonic Log Floor Compaction",
+      "verify": "store::sync::compact_expired atomically updates GREATEST(log_floor_seq, cutoff_seq).",
+      "statement": "Compacting expired `sync_event` rows must atomically advance `sync_meta.log_floor_seq` so `410 cursor_expired` responses remain exact."
+    },
+    {
+      "id": "INV-WEB-01",
+      "book": "Frontend & SDK",
+      "severity": "must",
+      "title": "No Passive Loading Banners",
+      "verify": "#nodus-page SSR islands + prefetch.rs 0 ms cache-hit commit with skeleton placeholders only on cold/backfill SSR.",
+      "statement": "Routes must not introduce passive `\"Loading thread…\"`, `\"Loading replies…\"`, `\"Loading older posts…\"`, or `\"Loading followers…\"` transition banners; spinners belong strictly to explicit user actions."
+    },
+    {
+      "id": "INV-WEB-02",
+      "book": "Frontend & SDK",
+      "severity": "must",
+      "title": "nodus-ui Guard Suite",
+      "verify": "cargo test -p nodus-ui passes a11y, button, typography, blurhash, and sensitive-overlay guard tests.",
+      "statement": "The daisyUI theme and `nodus-ui` accessibility, button, typography, blurhash, and sensitive-overlay guard tests (`cargo test -p nodus-ui`) must pass on every change."
+    }
+  ]
+}

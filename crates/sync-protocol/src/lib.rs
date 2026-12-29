@@ -7,6 +7,7 @@
 pub mod coalesce;
 pub mod gap;
 pub mod reconcile;
+pub mod schema;
 pub mod types;
 
 pub use coalesce::coalesce_events;
@@ -15,6 +16,7 @@ pub use reconcile::{
     InventoryDiff, bucket_index, build_bucket_digests, compute_bucket_digest, diff_buckets,
     diff_inventory,
 };
+pub use schema::{PROTOCOL_SCHEMA_JSON, ProtocolSchema, load_protocol_schema};
 pub use types::{
     BucketDigest, ConformanceLevel, CreateLeaseRequest, DeltaBatch, DeltaEvent, DeltaRequest,
     DeltaResponse, EntityKind, FetchEntity, FetchItemRef, FetchRequest, FetchResponse, FilterMode,
