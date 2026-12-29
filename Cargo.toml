@@ -9,6 +9,7 @@ members = [
     "crates/extensions/misskey",
     "crates/extensions/nodus",
     "crates/service",
+    "crates/sync-protocol",
     "crates/server",
 ]
 
@@ -30,6 +31,7 @@ nodus-misskey-sdk = { path = "crates/extensions/misskey", version = "0.1.0" }
 nodus-performance-sdk = { path = "crates/extensions/nodus", version = "0.1.0" }
 nodus-server-sdk = { path = "crates/server", version = "0.1.0" }
 nodus-service-sdk = { path = "crates/service", version = "0.1.0" }
+nodus-sync-protocol = { path = "crates/sync-protocol", version = "0.1.0" }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

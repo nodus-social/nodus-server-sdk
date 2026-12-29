@@ -789,6 +789,7 @@ dependencies = [
  "nodus-misskey-sdk",
  "nodus-performance-sdk",
  "nodus-service-sdk",
+ "nodus-sync-protocol",
 ]
 
 [[package]]
@@ -797,6 +798,17 @@ version = "0.1.0"
 dependencies = [
  "thiserror 2.0.21",
  "tonic",
+]
+
+[[package]]
+name = "nodus-sync-protocol"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

@@ -25,3 +25,6 @@ pub use nodus_performance_sdk as nodus;
 
 #[cfg(feature = "service")]
 pub use nodus_service_sdk as service;
+
+#[cfg(feature = "sync")]
+pub use nodus_sync_protocol as sync;

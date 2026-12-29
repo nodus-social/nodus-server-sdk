@@ -1,0 +1,19 @@
+[package]
+name = "nodus-sync-protocol"
+description = "Nodus Sync Protocol v1 (nodus.sync.v1): canonical wire DTOs, SHA-256 reconciliation digests, catch-up coalescing, and gap recovery state machine."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
