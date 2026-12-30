@@ -79,7 +79,6 @@ const CAPABILITIES: &str = r#"
     "sessions",
     "two_factor",
     "push",
-    "media_library",
     "libraries",
     "library_progress",
     "groups",
@@ -93,7 +92,7 @@ fn a_real_capabilities_payload_decodes_and_round_trips() {
     let capabilities: Capabilities =
         serde_json::from_str(CAPABILITIES).expect("decode capabilities");
     assert_eq!(capabilities.contract, CONTRACT_VERSION);
-    assert_eq!(capabilities.features.len(), 72);
+    assert_eq!(capabilities.features.len(), 71);
     assert_eq!(
         capabilities.features.first().map(String::as_str),
         Some("admin")
