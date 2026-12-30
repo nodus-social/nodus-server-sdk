@@ -5,12 +5,20 @@
 //! `nodus-sync-provider` and `nodus-sync-listener`.
 
 pub mod coalesce;
+pub mod codec;
+pub mod flow;
 pub mod gap;
 pub mod reconcile;
 pub mod schema;
 pub mod types;
 
 pub use coalesce::coalesce_events;
+pub use codec::{
+    CodecError, DEFAULT_MIN_COMPRESS_BYTES, INLINE_FULL_MAX_BYTES, MAX_DECOMPRESSED_BYTES,
+    apply_payload_tier, compress_bytes, decode_ws_frame, decompress_bytes, encode_ws_frame,
+    negotiate_accept_encoding, negotiate_codec, sha256_hex,
+};
+pub use flow::{CreditBucket, LiveBatcher, RelayGuard};
 pub use gap::{BatchDecision, GapTracker};
 pub use reconcile::{
     InventoryDiff, bucket_index, build_bucket_digests, compute_bucket_digest, diff_buckets,
@@ -18,13 +26,15 @@ pub use reconcile::{
 };
 pub use schema::{PROTOCOL_SCHEMA_JSON, ProtocolSchema, load_protocol_schema};
 pub use types::{
-    BucketDigest, ConformanceLevel, CreateLeaseRequest, DeltaBatch, DeltaEvent, DeltaRequest,
-    DeltaResponse, EntityKind, FetchEntity, FetchItemRef, FetchRequest, FetchResponse, FilterMode,
-    FullSyncPolicy, GapAction, GapNotice, HeartbeatFrame, InventoryEntry, Lease, PatchLeaseRequest,
-    ReconcileBucketsRequest, ReconcileBucketsResponse, ReconcileCheckItem, ReconcileCheckRequest,
-    ReconcileCheckResponse, ReconcileInventoryRequest, ReconcileInventoryResponse, SnapshotRequest,
-    SnapshotResponse, StartFrom, SyncEndpoints, SyncErrorBody, SyncErrorCode, SyncFilter,
-    SyncManifest, SyncOp, SyncPolicy, SyncScope, TransportCaps, WsClientMessage, WsServerMessage,
+    AckWindowRequest, AckWindowResponse, BucketDigest, CompressionCodec, ConformanceLevel,
+    CreateLeaseRequest, CreditGrant, DeltaBatch, DeltaEvent, DeltaRequest, DeltaResponse,
+    EntityKind, FetchEntity, FetchItemRef, FetchRequest, FetchResponse, FilterMode, FullSyncPolicy,
+    GapAction, GapNotice, HeartbeatFrame, InventoryEntry, Lease, PatchLeaseRequest, PayloadRef,
+    PayloadTier, ReconcileBucketsRequest, ReconcileBucketsResponse, ReconcileCheckItem,
+    ReconcileCheckRequest, ReconcileCheckResponse, ReconcileInventoryRequest,
+    ReconcileInventoryResponse, RelayMeta, SeqRange, SnapshotRequest, SnapshotResponse, StartFrom,
+    SyncEndpoints, SyncErrorBody, SyncErrorCode, SyncFilter, SyncManifest, SyncOp, SyncPolicy,
+    SyncScope, TransportCaps, WsClientMessage, WsServerMessage,
 };
 
 /// Canonical protocol identifier advertised in `/.well-known/nodus-sync`.

@@ -88,6 +88,9 @@ mod tests {
             origin_host: "a.example".to_owned(),
             version,
             payload: json!({"v": version}),
+            payload_ref: None,
+            relay: None,
+            idempotency_key: None,
         }
     }
 

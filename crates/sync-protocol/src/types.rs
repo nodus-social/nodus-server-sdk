@@ -198,8 +198,24 @@ pub struct TransportCaps {
     pub sse: bool,
     pub websocket: bool,
     pub rfc9220_ws_over_h3: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
+    pub webtransport: bool,
+    #[serde(default = "default_true")]
+    pub multiplexed_session: bool,
+    #[serde(default = "default_encodings")]
+    pub encodings: Vec<CompressionCodec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webtransport_endpoint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alt_svc: Option<String>,
+}
+
+fn default_encodings() -> Vec<CompressionCodec> {
+    vec![
+        CompressionCodec::Zstd,
+        CompressionCodec::Gzip,
+        CompressionCodec::Identity,
+    ]
 }
 
 impl Default for TransportCaps {
@@ -210,7 +226,93 @@ impl Default for TransportCaps {
             sse: true,
             websocket: true,
             rfc9220_ws_over_h3: true,
+            webtransport: false,
+            multiplexed_session: true,
+            encodings: default_encodings(),
+            webtransport_endpoint: None,
             alt_svc: Some("h3=\":443\"; ma=86400".to_owned()),
+        }
+    }
+}
+
+/// Negotiated compression codec for batches and HTTP bodies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CompressionCodec {
+    #[default]
+    Identity,
+    Zstd,
+    Gzip,
+}
+
+impl CompressionCodec {
+    /// Binary WebSocket / WebTransport frame prefix byte.
+    pub const fn frame_tag(self) -> u8 {
+        match self {
+            Self::Identity => 0x00,
+            Self::Zstd => 0x01,
+            Self::Gzip => 0x02,
+        }
+    }
+
+    /// Parses a binary frame prefix byte.
+    pub const fn from_frame_tag(tag: u8) -> Option<Self> {
+        match tag {
+            0x00 => Some(Self::Identity),
+            0x01 => Some(Self::Zstd),
+            0x02 => Some(Self::Gzip),
+            _ => None,
+        }
+    }
+
+    /// Canonical HTTP `Content-Encoding` token.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Identity => "identity",
+            Self::Zstd => "zstd",
+            Self::Gzip => "gzip",
+        }
+    }
+
+    /// Parses a codec name from HTTP headers or config.
+    pub fn parse_str(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "identity" | "" => Some(Self::Identity),
+            "zstd" => Some(Self::Zstd),
+            "gzip" => Some(Self::Gzip),
+            _ => None,
+        }
+    }
+}
+
+/// Control-stream payload delivery tier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PayloadTier {
+    /// Emit metadata + `payload_ref` only; fetch bodies via `POST /fetch`.
+    RefOnly,
+    /// Inline payloads up to `max_inline_bytes`, spilling larger payloads to `payload_ref`.
+    #[default]
+    InlineCompact,
+    /// Inline payloads up to the hard frame cap while keeping media out-of-band.
+    InlineFull,
+}
+
+impl PayloadTier {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::RefOnly => "ref_only",
+            Self::InlineCompact => "inline_compact",
+            Self::InlineFull => "inline_full",
+        }
+    }
+
+    pub fn parse_str(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "ref_only" => Some(Self::RefOnly),
+            "inline_compact" => Some(Self::InlineCompact),
+            "inline_full" => Some(Self::InlineFull),
+            _ => None,
         }
     }
 }
@@ -233,6 +335,42 @@ pub struct SyncPolicy {
     pub max_snapshot_page: usize,
     pub max_fetch_items: usize,
     pub max_reconcile_check_items: usize,
+    #[serde(default = "default_max_batch_events")]
+    pub max_batch_events: u64,
+    #[serde(default = "default_max_batch_bytes")]
+    pub max_batch_bytes: u64,
+    #[serde(default = "default_max_inline_bytes")]
+    pub max_inline_bytes: u64,
+    #[serde(default = "default_max_nack_ranges")]
+    pub max_nack_ranges: u64,
+    #[serde(default = "default_max_relay_hops")]
+    pub max_relay_hops: u64,
+    #[serde(default = "default_credit_frames")]
+    pub default_credit_frames: u64,
+    #[serde(default = "default_credit_bytes")]
+    pub default_credit_bytes: u64,
+}
+
+const fn default_max_batch_events() -> u64 {
+    100
+}
+const fn default_max_batch_bytes() -> u64 {
+    262_144
+}
+const fn default_max_inline_bytes() -> u64 {
+    16_384
+}
+const fn default_max_nack_ranges() -> u64 {
+    8
+}
+const fn default_max_relay_hops() -> u64 {
+    3
+}
+const fn default_credit_frames() -> u64 {
+    32
+}
+const fn default_credit_bytes() -> u64 {
+    524_288
 }
 
 impl Default for SyncPolicy {
@@ -253,6 +391,13 @@ impl Default for SyncPolicy {
             max_snapshot_page: 100,
             max_fetch_items: 100,
             max_reconcile_check_items: 500,
+            max_batch_events: default_max_batch_events(),
+            max_batch_bytes: default_max_batch_bytes(),
+            max_inline_bytes: default_max_inline_bytes(),
+            max_nack_ranges: default_max_nack_ranges(),
+            max_relay_hops: default_max_relay_hops(),
+            default_credit_frames: default_credit_frames(),
+            default_credit_bytes: default_credit_bytes(),
         }
     }
 }
@@ -261,8 +406,12 @@ impl Default for SyncPolicy {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncEndpoints {
     pub leases: String,
+    #[serde(default = "default_lease_ack_path")]
+    pub lease_ack: String,
     pub delta: String,
     pub stream: String,
+    #[serde(default = "default_session_path")]
+    pub session: String,
     pub snapshot: String,
     pub reconcile_check: String,
     pub reconcile_buckets: String,
@@ -270,12 +419,22 @@ pub struct SyncEndpoints {
     pub fetch: String,
 }
 
+fn default_lease_ack_path() -> String {
+    format!("{API_PREFIX}/leases/{{lease_id}}/ack")
+}
+
+fn default_session_path() -> String {
+    format!("{API_PREFIX}/session")
+}
+
 impl Default for SyncEndpoints {
     fn default() -> Self {
         Self {
             leases: format!("{API_PREFIX}/leases"),
+            lease_ack: default_lease_ack_path(),
             delta: format!("{API_PREFIX}/delta"),
             stream: format!("{API_PREFIX}/stream"),
+            session: default_session_path(),
             snapshot: format!("{API_PREFIX}/snapshot"),
             reconcile_check: format!("{API_PREFIX}/reconcile/check"),
             reconcile_buckets: format!("{API_PREFIX}/reconcile/buckets"),
@@ -350,6 +509,7 @@ const fn default_true() -> bool {
 }
 
 /// Scope filter applied on both live fan-out and historical queries.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncFilter {
     #[serde(default)]
@@ -366,6 +526,16 @@ pub struct SyncFilter {
     pub include_reblogs: bool,
     #[serde(default)]
     pub exclude_tags: BTreeSet<String>,
+    #[serde(default)]
+    pub allow_relay: bool,
+    #[serde(default = "default_filter_max_relay_hops")]
+    pub max_relay_hops: u64,
+    #[serde(default)]
+    pub relay_origins: BTreeSet<String>,
+}
+
+const fn default_filter_max_relay_hops() -> u64 {
+    2
 }
 
 impl Default for SyncFilter {
@@ -378,6 +548,9 @@ impl Default for SyncFilter {
             include_replies: true,
             include_reblogs: true,
             exclude_tags: BTreeSet::new(),
+            allow_relay: false,
+            max_relay_hops: default_filter_max_relay_hops(),
+            relay_origins: BTreeSet::new(),
         }
     }
 }
@@ -394,8 +567,27 @@ impl SyncFilter {
 
     /// Evaluates whether `event` matches this filter on `publisher_host`.
     pub fn matches_event(&self, event: &DeltaEvent, publisher_host: &str) -> bool {
-        if self.origin_only && !event.origin_host.eq_ignore_ascii_case(publisher_host) {
+        let is_origin = event.origin_host.eq_ignore_ascii_case(publisher_host);
+        if self.origin_only && !is_origin {
             return false;
+        }
+        if !is_origin {
+            if let Some(relay) = event.relay.as_ref() {
+                if !self.allow_relay
+                    || relay.hop_count >= self.max_relay_hops.min(relay.max_hops)
+                    || Utc::now() > relay.expires_at
+                {
+                    return false;
+                }
+                if !self.relay_origins.is_empty()
+                    && !self
+                        .relay_origins
+                        .iter()
+                        .any(|origin| origin.eq_ignore_ascii_case(&event.origin_host))
+                {
+                    return false;
+                }
+            }
         }
         if !self.include_replies
             && event
@@ -459,6 +651,14 @@ pub struct CreateLeaseRequest {
     pub suppress_ap_push: bool,
     #[serde(default)]
     pub start_from: StartFrom,
+    #[serde(default)]
+    pub payload_tier: PayloadTier,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_inline_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_events_per_sec: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_bytes_per_sec: Option<u64>,
 }
 
 /// Request body for `PATCH /federation/sync/v1/leases/{lease_id}`.
@@ -474,6 +674,14 @@ pub struct PatchLeaseRequest {
     pub batch_window_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub suppress_ap_push: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payload_tier: Option<PayloadTier>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_inline_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_events_per_sec: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_bytes_per_sec: Option<u64>,
 }
 
 /// Active lease representation returned by the provider.
@@ -487,9 +695,105 @@ pub struct Lease {
     pub filter: SyncFilter,
     pub batch_window_ms: u64,
     pub suppress_ap_push: bool,
+    #[serde(default)]
+    pub payload_tier: PayloadTier,
+    #[serde(default = "default_max_inline_bytes")]
+    pub max_inline_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_events_per_sec: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_bytes_per_sec: Option<u64>,
     pub created_at: DateTime<Utc>,
     pub expires_at: DateTime<Utc>,
     pub cursor_seq: u64,
+}
+
+/// Inclusive sequence range used in selective NACK recovery.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeqRange {
+    pub from_seq: u64,
+    pub to_seq: u64,
+}
+
+/// Deterministic contiguous ACK watermark with optional selective NACKs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AckWindowRequest {
+    pub lease_id: String,
+    pub ack_through_seq: u64,
+    #[serde(default)]
+    pub nack_ranges: Vec<SeqRange>,
+}
+
+/// Response body for `POST /federation/sync/v1/leases/{lease_id}/ack`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AckWindowResponse {
+    pub lease_id: String,
+    pub cursor_seq: u64,
+    #[serde(default)]
+    pub nack_batches: Vec<DeltaBatch>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gap: Option<GapNotice>,
+}
+
+/// Receiver-advertised flow-control credits for one lease.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreditGrant {
+    pub lease_id: String,
+    pub add_frames: u64,
+    pub add_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_rate_events_per_sec: Option<u64>,
+}
+
+/// Out-of-band reference for spilled or `ref_only` event payloads.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PayloadRef {
+    pub entity_kind: EntityKind,
+    pub entity_uri: String,
+    pub version: u64,
+    pub byte_size: u64,
+    pub sha256: String,
+}
+
+/// Bounded loop-free forwarding metadata for non-origin relay hints.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelayMeta {
+    pub hop_count: u64,
+    pub max_hops: u64,
+    pub expires_at: DateTime<Utc>,
+    pub origin_seq: u64,
+    #[serde(default)]
+    pub via: Vec<String>,
+    pub dedup_hint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_proof: Option<String>,
+}
+
+impl RelayMeta {
+    /// Computes `SHA-256(origin_host || 0 || entity_kind || 0 || entity_uri || 0 || version)`.
+    pub fn compute_dedup_hint(
+        origin_host: &str,
+        entity_kind: EntityKind,
+        entity_uri: &str,
+        version: u64,
+    ) -> String {
+        use sha2::{Digest as _, Sha256};
+        let mut hasher = Sha256::new();
+        hasher.update(origin_host.to_ascii_lowercase().as_bytes());
+        hasher.update([0]);
+        hasher.update(entity_kind.as_str().as_bytes());
+        hasher.update([0]);
+        hasher.update(entity_uri.as_bytes());
+        hasher.update([0]);
+        hasher.update(version.to_be_bytes());
+        let digest = hasher.finalize();
+        let mut out = String::with_capacity(64);
+        for byte in digest {
+            use std::fmt::Write as _;
+            let _ = write!(out, "{byte:02x}");
+        }
+        out
+    }
 }
 
 /// One ordered mutation event emitted by the provider.
@@ -507,6 +811,25 @@ pub struct DeltaEvent {
     pub version: u64,
     #[serde(default)]
     pub payload: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payload_ref: Option<PayloadRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay: Option<RelayMeta>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idempotency_key: Option<String>,
+}
+
+impl DeltaEvent {
+    /// Deterministic replay key (`origin_host:entity_kind:entity_uri:version`).
+    pub fn compute_idempotency_key(&self) -> String {
+        format!(
+            "{}:{}:{}:{}",
+            self.origin_host.to_ascii_lowercase(),
+            self.entity_kind.as_str(),
+            self.entity_uri,
+            self.version
+        )
+    }
 }
 
 /// Live stream batch envelope with per-peer `prev_to_seq` continuity chain.
@@ -518,6 +841,10 @@ pub struct DeltaBatch {
     pub prev_to_seq: u64,
     #[serde(default)]
     pub coalesced: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encoding: Option<CompressionCodec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wire_bytes: Option<u64>,
     pub events: Vec<DeltaEvent>,
 }
 
@@ -707,24 +1034,79 @@ pub struct HeartbeatFrame {
     pub ts: DateTime<Utc>,
 }
 
-/// Client-to-server WebSocket control frame.
+/// Client-to-server WebSocket / WebTransport control frame.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum WsClientMessage {
-    Ack { seq: u64 },
-    Ping { ts: DateTime<Utc> },
-    PatchFilter { filter: SyncFilter },
+    Hello {
+        encodings: Vec<CompressionCodec>,
+        min_compress_bytes: usize,
+    },
+    AttachLease {
+        lease_id: String,
+        after_seq: u64,
+        credit_frames: u64,
+        credit_bytes: u64,
+    },
+    DetachLease {
+        lease_id: String,
+    },
+    Credit {
+        grant: CreditGrant,
+    },
+    AckWindow {
+        ack: AckWindowRequest,
+    },
+    Ack {
+        seq: u64,
+    },
+    Ping {
+        ts: DateTime<Utc>,
+    },
+    PatchFilter {
+        filter: SyncFilter,
+    },
 }
 
-/// Server-to-client WebSocket frame.
+/// Server-to-client WebSocket / WebTransport frame.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum WsServerMessage {
-    Batch { batch: DeltaBatch },
-    Gap { notice: GapNotice },
-    Heartbeat { heartbeat: HeartbeatFrame },
-    Pong { ts: DateTime<Utc> },
-    Error { error: SyncErrorBody },
+    Welcome {
+        encoding: CompressionCodec,
+        min_compress_bytes: usize,
+    },
+    LeaseAttached {
+        lease_id: String,
+        cursor_seq: u64,
+        head_seq: u64,
+    },
+    LeaseDetached {
+        lease_id: String,
+    },
+    Batch {
+        batch: DeltaBatch,
+    },
+    NackBatch {
+        batch: DeltaBatch,
+    },
+    Paused {
+        lease_id: String,
+        head_seq: u64,
+        reason: String,
+    },
+    Gap {
+        notice: GapNotice,
+    },
+    Heartbeat {
+        heartbeat: HeartbeatFrame,
+    },
+    Pong {
+        ts: DateTime<Utc>,
+    },
+    Error {
+        error: SyncErrorBody,
+    },
 }
 
 /// Canonical NSP error codes.
@@ -817,6 +1199,9 @@ mod tests {
             origin_host: "a.example".to_owned(),
             version: 1,
             payload: json!({"tags": ["rust"]}),
+            payload_ref: None,
+            relay: None,
+            idempotency_key: None,
         };
 
         let public_origin = SyncFilter::instance_public_origin_only();

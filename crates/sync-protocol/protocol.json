@@ -205,6 +205,50 @@
           ]
         },
         {
+          "name": "compression_codec",
+          "crate": "nodus-sync-protocol",
+          "summary": "Negotiated wire compression codec for NSP v1 batches and HTTP bodies",
+          "entries": [
+            {
+              "name": "identity",
+              "value": 0,
+              "summary": "Uncompressed JSON"
+            },
+            {
+              "name": "zstd",
+              "value": 1,
+              "summary": "Zstandard frame compression"
+            },
+            {
+              "name": "gzip",
+              "value": 2,
+              "summary": "Gzip compression fallback"
+            }
+          ]
+        },
+        {
+          "name": "payload_tier",
+          "crate": "nodus-sync-protocol",
+          "summary": "Control-stream payload sizing policy for delta events",
+          "entries": [
+            {
+              "name": "ref_only",
+              "value": 0,
+              "summary": "Emit metadata and payload_ref only; receiver fetches bodies out-of-band"
+            },
+            {
+              "name": "inline_compact",
+              "value": 1,
+              "summary": "Inline payloads up to max_inline_bytes; spill larger objects to payload_ref"
+            },
+            {
+              "name": "inline_full",
+              "value": 2,
+              "summary": "Inline payloads up to the hard frame cap while keeping media out-of-band"
+            }
+          ]
+        },
+        {
           "name": "sync_error_code",
           "crate": "nodus-sync-protocol",
           "summary": "Canonical non-2xx NSP error codes",
@@ -334,6 +378,31 @@
               "summary": "Supports RFC 9220 WebSocket over HTTP/3"
             },
             {
+              "name": "webtransport",
+              "type": "bool",
+              "optional": false,
+              "summary": "Supports WebTransport over HTTP/3 where configured"
+            },
+            {
+              "name": "multiplexed_session",
+              "type": "bool",
+              "optional": false,
+              "summary": "Supports multi-lease session multiplexing on /session"
+            },
+            {
+              "name": "encodings",
+              "type": "array",
+              "element": "compression_codec",
+              "optional": false,
+              "summary": "Supported frame and body compression codecs"
+            },
+            {
+              "name": "webtransport_endpoint",
+              "type": "string",
+              "optional": true,
+              "summary": "Optional WebTransport endpoint URL when distinct from base_url"
+            },
+            {
               "name": "alt_svc",
               "type": "string",
               "optional": true,
@@ -353,6 +422,12 @@
               "summary": "Base path for lease lifecycle endpoints"
             },
             {
+              "name": "lease_ack",
+              "type": "string",
+              "optional": false,
+              "summary": "Path template for REST ACK windows and selective NACKs"
+            },
+            {
               "name": "delta",
               "type": "string",
               "optional": false,
@@ -363,6 +438,12 @@
               "type": "string",
               "optional": false,
               "summary": "Path for live SSE/WS stream"
+            },
+            {
+              "name": "session",
+              "type": "string",
+              "optional": false,
+              "summary": "Path for multiplexed multi-lease WS/WebTransport session"
             },
             {
               "name": "snapshot",
@@ -491,6 +572,48 @@
               "type": "uint",
               "optional": false,
               "summary": "Upper bound on items per reconcile/check call"
+            },
+            {
+              "name": "max_batch_events",
+              "type": "uint64",
+              "optional": false,
+              "summary": "Maximum events packed into one live delta_batch"
+            },
+            {
+              "name": "max_batch_bytes",
+              "type": "uint64",
+              "optional": false,
+              "summary": "Maximum serialized bytes packed into one live delta_batch"
+            },
+            {
+              "name": "max_inline_bytes",
+              "type": "uint64",
+              "optional": false,
+              "summary": "Default inline payload byte cap before spilling to payload_ref"
+            },
+            {
+              "name": "max_nack_ranges",
+              "type": "uint64",
+              "optional": false,
+              "summary": "Maximum selective NACK ranges allowed per ack_window_request"
+            },
+            {
+              "name": "max_relay_hops",
+              "type": "uint64",
+              "optional": false,
+              "summary": "Hard cap on forwarding hops for relayed events"
+            },
+            {
+              "name": "default_credit_frames",
+              "type": "uint64",
+              "optional": false,
+              "summary": "Default initial frame credit per attached lease"
+            },
+            {
+              "name": "default_credit_bytes",
+              "type": "uint64",
+              "optional": false,
+              "summary": "Default initial byte credit per attached lease"
             }
           ]
         },
@@ -616,6 +739,25 @@
               "element": "string",
               "optional": false,
               "summary": "Case-insensitive excluded hashtags"
+            },
+            {
+              "name": "allow_relay",
+              "type": "bool",
+              "optional": false,
+              "summary": "Opt in to receiving bounded non-origin relay hints"
+            },
+            {
+              "name": "max_relay_hops",
+              "type": "uint64",
+              "optional": false,
+              "summary": "Maximum accepted relay hop count (clamped to provider policy)"
+            },
+            {
+              "name": "relay_origins",
+              "type": "array",
+              "element": "string",
+              "optional": false,
+              "summary": "Optional allowlist of origin domains accepted via relay"
             }
           ]
         },
@@ -670,6 +812,31 @@
               "summary": "Skip redundant public AP pushes while active"
             },
             {
+              "name": "payload_tier",
+              "type": "ref",
+              "ref": "payload_tier",
+              "optional": false,
+              "summary": "Inline vs reference payload delivery tier"
+            },
+            {
+              "name": "max_inline_bytes",
+              "type": "uint64",
+              "optional": false,
+              "summary": "Per-lease inline payload byte cap before spilling to payload_ref"
+            },
+            {
+              "name": "max_events_per_sec",
+              "type": "uint64",
+              "optional": true,
+              "summary": "Optional token-bucket event pacing cap"
+            },
+            {
+              "name": "max_bytes_per_sec",
+              "type": "uint64",
+              "optional": true,
+              "summary": "Optional token-bucket byte pacing cap"
+            },
+            {
               "name": "created_at",
               "type": "timestamp",
               "optional": false,
@@ -686,6 +853,170 @@
               "type": "uint64",
               "optional": false,
               "summary": "Last acknowledged sequence watermark"
+            }
+          ]
+        },
+        {
+          "name": "seq_range",
+          "crate": "nodus-sync-protocol",
+          "summary": "Inclusive sequence range used in selective NACK recovery",
+          "fields": [
+            {
+              "name": "from_seq",
+              "type": "uint64",
+              "optional": false,
+              "summary": "First missing sequence (inclusive)"
+            },
+            {
+              "name": "to_seq",
+              "type": "uint64",
+              "optional": false,
+              "summary": "Last missing sequence (inclusive)"
+            }
+          ]
+        },
+        {
+          "name": "ack_window_request",
+          "crate": "nodus-sync-protocol",
+          "summary": "Deterministic contiguous ACK watermark with optional selective NACKs",
+          "fields": [
+            {
+              "name": "lease_id",
+              "type": "string",
+              "optional": false,
+              "summary": "Target lease identifier"
+            },
+            {
+              "name": "ack_through_seq",
+              "type": "uint64",
+              "optional": false,
+              "summary": "Highest contiguous sequence durably applied"
+            },
+            {
+              "name": "nack_ranges",
+              "type": "array",
+              "element": "seq_range",
+              "optional": false,
+              "summary": "Bounded missing sequence holes requested for retransmission"
+            }
+          ]
+        },
+        {
+          "name": "credit_grant",
+          "crate": "nodus-sync-protocol",
+          "summary": "Receiver-advertised flow-control credits for one lease",
+          "fields": [
+            {
+              "name": "lease_id",
+              "type": "string",
+              "optional": false,
+              "summary": "Target lease identifier"
+            },
+            {
+              "name": "add_frames",
+              "type": "uint64",
+              "optional": false,
+              "summary": "Additional delta_batch frames allowed"
+            },
+            {
+              "name": "add_bytes",
+              "type": "uint64",
+              "optional": false,
+              "summary": "Additional serialized bytes allowed"
+            },
+            {
+              "name": "max_rate_events_per_sec",
+              "type": "uint64",
+              "optional": true,
+              "summary": "Optional dynamic event pacing update"
+            }
+          ]
+        },
+        {
+          "name": "payload_ref",
+          "crate": "nodus-sync-protocol",
+          "summary": "Out-of-band reference for spilled or ref_only event payloads",
+          "fields": [
+            {
+              "name": "entity_kind",
+              "type": "ref",
+              "ref": "entity_kind",
+              "optional": false,
+              "summary": "Entity discriminator"
+            },
+            {
+              "name": "entity_uri",
+              "type": "string",
+              "optional": false,
+              "summary": "Canonical entity URI"
+            },
+            {
+              "name": "version",
+              "type": "uint64",
+              "optional": false,
+              "summary": "Version matching the referenced payload"
+            },
+            {
+              "name": "byte_size",
+              "type": "uint64",
+              "optional": false,
+              "summary": "Canonical UTF-8 JSON byte length"
+            },
+            {
+              "name": "sha256",
+              "type": "string",
+              "optional": false,
+              "summary": "Lowercase hex SHA-256 of canonical payload"
+            }
+          ]
+        },
+        {
+          "name": "relay_meta",
+          "crate": "nodus-sync-protocol",
+          "summary": "Bounded loop-free forwarding metadata for non-origin relay hints",
+          "fields": [
+            {
+              "name": "hop_count",
+              "type": "uint64",
+              "optional": false,
+              "summary": "Current hop distance from origin (0 at origin)"
+            },
+            {
+              "name": "max_hops",
+              "type": "uint64",
+              "optional": false,
+              "summary": "Hard hop ceiling for this event"
+            },
+            {
+              "name": "expires_at",
+              "type": "timestamp",
+              "optional": false,
+              "summary": "TTL timestamp after which peers must not forward"
+            },
+            {
+              "name": "origin_seq",
+              "type": "uint64",
+              "optional": false,
+              "summary": "Sequence number on the origin publisher"
+            },
+            {
+              "name": "via",
+              "type": "array",
+              "element": "string",
+              "optional": false,
+              "summary": "Ordered forwarding peer domains"
+            },
+            {
+              "name": "dedup_hint",
+              "type": "string",
+              "optional": false,
+              "summary": "SHA-256(origin_host, entity_kind, entity_uri, version)"
+            },
+            {
+              "name": "origin_proof",
+              "type": "string",
+              "optional": true,
+              "summary": "Optional origin signature enabling inline relay bodies"
             }
           ]
         },
@@ -755,7 +1086,27 @@
               "name": "payload",
               "type": "json",
               "optional": false,
-              "summary": "Public JSON payload or minimal tombstone"
+              "summary": "Public JSON payload, null on ref_only, or tombstone"
+            },
+            {
+              "name": "payload_ref",
+              "type": "ref",
+              "ref": "payload_ref",
+              "optional": true,
+              "summary": "Out-of-band reference when payload is omitted or spilled"
+            },
+            {
+              "name": "relay",
+              "type": "ref",
+              "ref": "relay_meta",
+              "optional": true,
+              "summary": "Forwarding metadata present on relayed events"
+            },
+            {
+              "name": "idempotency_key",
+              "type": "string",
+              "optional": true,
+              "summary": "Deterministic replay key (origin:kind:uri:version)"
             }
           ]
         },
@@ -793,6 +1144,19 @@
               "type": "bool",
               "optional": false,
               "summary": "Whether redundant updates were collapsed"
+            },
+            {
+              "name": "encoding",
+              "type": "ref",
+              "ref": "compression_codec",
+              "optional": true,
+              "summary": "Frame compression codec applied to this batch"
+            },
+            {
+              "name": "wire_bytes",
+              "type": "uint64",
+              "optional": true,
+              "summary": "Serialized payload size counted against byte credits"
             },
             {
               "name": "events",
@@ -1255,6 +1619,43 @@
               ]
             },
             {
+              "name": "open_session",
+              "method": "GET",
+              "path": "/federation/sync/v1/session",
+              "errors": "sync_error_body",
+              "summary": "Open multiplexed multi-lease WS/WebTransport session with credits, ACK windows, and zstd negotiation",
+              "args": []
+            },
+            {
+              "name": "ack_lease",
+              "method": "POST",
+              "path": "/federation/sync/v1/leases/{lease_id}/ack",
+              "returns": "json",
+              "errors": "sync_error_body",
+              "summary": "Submit contiguous ACK watermark and selective NACK ranges for SSE/HTTP-fallback peers",
+              "args": [
+                {
+                  "name": "lease_id",
+                  "type": "string",
+                  "optional": false,
+                  "summary": "Owned active lease"
+                },
+                {
+                  "name": "ack_through_seq",
+                  "type": "uint64",
+                  "optional": false,
+                  "summary": "Contiguous applied watermark"
+                },
+                {
+                  "name": "nack_ranges",
+                  "type": "array",
+                  "element": "seq_range",
+                  "optional": false,
+                  "summary": "Bounded missing sequence holes"
+                }
+              ]
+            },
+            {
               "name": "pull_snapshot",
               "method": "POST",
               "path": "/federation/sync/v1/snapshot",
@@ -1338,6 +1739,43 @@
                   "type": "timestamp",
                   "optional": false,
                   "summary": "Server UTC timestamp"
+                }
+              ]
+            },
+            {
+              "name": "stream_paused",
+              "summary": "Per-lease pause notice emitted when receiver frame or byte credits reach zero",
+              "args": [
+                {
+                  "name": "lease_id",
+                  "type": "string",
+                  "optional": false,
+                  "summary": "Paused lease identifier"
+                },
+                {
+                  "name": "head_seq",
+                  "type": "uint64",
+                  "optional": false,
+                  "summary": "Current provider log head"
+                },
+                {
+                  "name": "reason",
+                  "type": "string",
+                  "optional": false,
+                  "summary": "Pause cause (e.g. credits_exhausted)"
+                }
+              ]
+            },
+            {
+              "name": "stream_nack_batch",
+              "summary": "Selective retransmission fulfilling a missing range from ack_window_request",
+              "args": [
+                {
+                  "name": "batch",
+                  "type": "ref",
+                  "ref": "delta_batch",
+                  "optional": false,
+                  "summary": "Retransmitted delta_batch"
                 }
               ]
             }
@@ -1546,6 +1984,30 @@
       "title": "Monotonic Log Floor Compaction",
       "verify": "store::sync::compact_expired atomically updates GREATEST(log_floor_seq, cutoff_seq).",
       "statement": "Compacting expired `sync_event` rows must atomically advance `sync_meta.log_floor_seq` so `410 cursor_expired` responses remain exact."
+    },
+    {
+      "id": "INV-SYNC-04",
+      "book": "Protocols",
+      "severity": "must",
+      "title": "Credit-Based Backpressure Isolation",
+      "verify": "nodus-sync-protocol::flow::tests::credit_bucket_pauses_and_resumes_independently + sync-provider session test.",
+      "statement": "When one lease exhausts its frame or byte credit budget, only that lease pauses and emits `stream_paused`; sibling leases sharing the same multiplexed session continue uninterrupted."
+    },
+    {
+      "id": "INV-SYNC-05",
+      "book": "Protocols",
+      "severity": "must",
+      "title": "Deterministic Idempotent Replay",
+      "verify": "nodus-sync-protocol::gap::tests::builds_ack_window_and_missing_ranges + store::sync idempotent apply.",
+      "statement": "Replayed mutations with `version <= stored_version` must be strict no-ops, and `counters` events must carry absolute snapshot totals rather than relative deltas."
+    },
+    {
+      "id": "INV-SYNC-06",
+      "book": "Protocols",
+      "severity": "must",
+      "title": "Bounded Loop-Free and Spoof-Safe Relaying",
+      "verify": "nodus-sync-protocol::flow::tests::relay_guard_blocks_loops_ttl_and_hops + codec::tests::unsigned_relay_forces_ref_only.",
+      "statement": "Relayed events must be dropped if `hop_count >= max_hops`, expired, `self_domain` is in `via`, or `dedup_hint` was already seen; unsigned relays must be stripped to `ref_only` hints."
     },
     {
       "id": "INV-WEB-01",

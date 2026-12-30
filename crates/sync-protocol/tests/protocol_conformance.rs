@@ -7,10 +7,11 @@ use std::path::Path;
 use chrono::Utc;
 use nodus_sync_protocol::schema::{PROTOCOL_SCHEMA_JSON, ProtocolSchema, load_protocol_schema};
 use nodus_sync_protocol::{
-    BucketDigest, ConformanceLevel, DeltaBatch, DeltaEvent, EntityKind, FetchEntity, FetchItemRef,
-    FilterMode, FullSyncPolicy, GapAction, InventoryEntry, Lease, PROTOCOL_VERSION, SyncEndpoints,
-    SyncErrorBody, SyncErrorCode, SyncFilter, SyncManifest, SyncOp, SyncPolicy, SyncScope,
-    TransportCaps,
+    AckWindowRequest, BucketDigest, CompressionCodec, ConformanceLevel, CreditGrant, DeltaBatch,
+    DeltaEvent, EntityKind, FetchEntity, FetchItemRef, FilterMode, FullSyncPolicy, GapAction,
+    InventoryEntry, Lease, PROTOCOL_VERSION, PayloadRef, PayloadTier, RelayMeta, SeqRange,
+    SyncEndpoints, SyncErrorBody, SyncErrorCode, SyncFilter, SyncManifest, SyncOp, SyncPolicy,
+    SyncScope, TransportCaps,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -123,6 +124,22 @@ fn enums_match_protocol_json_one_to_one() {
     );
     assert_eq!(
         rust_enum_names(&[
+            CompressionCodec::Identity,
+            CompressionCodec::Zstd,
+            CompressionCodec::Gzip,
+        ]),
+        enum_variants(&schema, "compression_codec")
+    );
+    assert_eq!(
+        rust_enum_names(&[
+            PayloadTier::RefOnly,
+            PayloadTier::InlineCompact,
+            PayloadTier::InlineFull,
+        ]),
+        enum_variants(&schema, "payload_tier")
+    );
+    assert_eq!(
+        rust_enum_names(&[
             SyncErrorCode::InvalidRequest,
             SyncErrorCode::InvalidRange,
             SyncErrorCode::SignatureInvalid,
@@ -151,7 +168,11 @@ fn message_fields_match_protocol_json() {
     let schema = load_protocol_schema();
     let now = Utc::now();
 
-    assert_fields_match(&schema, "transport_caps", &TransportCaps::default());
+    let caps = TransportCaps {
+        webtransport_endpoint: Some("https://nodus.example:443/wt".to_owned()),
+        ..TransportCaps::default()
+    };
+    assert_fields_match(&schema, "transport_caps", &caps);
     assert_fields_match(&schema, "sync_endpoints", &SyncEndpoints::default());
     assert_fields_match(&schema, "sync_policy", &SyncPolicy::default());
     assert_fields_match(
@@ -178,11 +199,63 @@ fn message_fields_match_protocol_json() {
             filter: SyncFilter::default(),
             batch_window_ms: 0,
             suppress_ap_push: true,
+            payload_tier: PayloadTier::InlineCompact,
+            max_inline_bytes: 16_384,
+            max_events_per_sec: Some(50),
+            max_bytes_per_sec: Some(131_072),
             created_at: now,
             expires_at: now,
             cursor_seq: 1,
         },
     );
+    assert_fields_match(
+        &schema,
+        "seq_range",
+        &SeqRange {
+            from_seq: 10,
+            to_seq: 12,
+        },
+    );
+    assert_fields_match(
+        &schema,
+        "ack_window_request",
+        &AckWindowRequest {
+            lease_id: "nsp_1".to_owned(),
+            ack_through_seq: 9,
+            nack_ranges: vec![SeqRange {
+                from_seq: 10,
+                to_seq: 12,
+            }],
+        },
+    );
+    assert_fields_match(
+        &schema,
+        "credit_grant",
+        &CreditGrant {
+            lease_id: "nsp_1".to_owned(),
+            add_frames: 16,
+            add_bytes: 262_144,
+            max_rate_events_per_sec: Some(25),
+        },
+    );
+    let payload_ref = PayloadRef {
+        entity_kind: EntityKind::Status,
+        entity_uri: "https://nodus.example/statuses/1".to_owned(),
+        version: 1,
+        byte_size: 1024,
+        sha256: "abc".to_owned(),
+    };
+    assert_fields_match(&schema, "payload_ref", &payload_ref);
+    let relay_meta = RelayMeta {
+        hop_count: 1,
+        max_hops: 2,
+        expires_at: now,
+        origin_seq: 1,
+        via: vec!["relay.example".to_owned()],
+        dedup_hint: "abc".to_owned(),
+        origin_proof: Some("sig".to_owned()),
+    };
+    assert_fields_match(&schema, "relay_meta", &relay_meta);
     assert_fields_match(
         &schema,
         "delta_event",
@@ -197,6 +270,11 @@ fn message_fields_match_protocol_json() {
             origin_host: "nodus.example".to_owned(),
             version: 1,
             payload: json!({}),
+            payload_ref: Some(payload_ref),
+            relay: Some(relay_meta),
+            idempotency_key: Some(
+                "nodus.example:status:https://nodus.example/statuses/1:1".to_owned(),
+            ),
         },
     );
     assert_fields_match(
@@ -208,6 +286,8 @@ fn message_fields_match_protocol_json() {
             to_seq: 1,
             prev_to_seq: 0,
             coalesced: false,
+            encoding: Some(CompressionCodec::Zstd),
+            wire_bytes: Some(256),
             events: Vec::new(),
         },
     );
@@ -271,8 +351,10 @@ fn contract_paths_match_sync_endpoints() {
     let expected_paths: BTreeSet<String> = [
         endpoints.leases.clone(),
         format!("{}/{{lease_id}}", endpoints.leases),
+        endpoints.lease_ack,
         endpoints.delta,
         endpoints.stream,
+        endpoints.session,
         endpoints.snapshot,
         endpoints.reconcile_check,
         endpoints.reconcile_buckets,

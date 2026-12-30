@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 
-use crate::types::DeltaBatch;
+use crate::types::{AckWindowRequest, DeltaBatch, SeqRange};
 
 /// Outcome of feeding a live [`DeltaBatch`] into [`GapTracker::on_batch`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,6 +72,41 @@ impl GapTracker {
         need
     }
 
+    /// Computes contiguous missing sequence ranges between `last_applied_seq` and buffered batches.
+    pub fn missing_ranges(&self, max_ranges: usize) -> Vec<SeqRange> {
+        if max_ranges == 0 || self.buffered.is_empty() {
+            return Vec::new();
+        }
+        let mut ranges = Vec::new();
+        let mut cursor = self.last_applied_seq;
+        let mut ordered: Vec<&DeltaBatch> = self.buffered.iter().collect();
+        ordered.sort_by_key(|b| b.from_seq);
+        for batch in ordered {
+            if batch.prev_to_seq > cursor {
+                ranges.push(SeqRange {
+                    from_seq: cursor.saturating_add(1),
+                    to_seq: batch.prev_to_seq,
+                });
+                if ranges.len() >= max_ranges {
+                    break;
+                }
+            }
+            if batch.to_seq > cursor {
+                cursor = batch.to_seq;
+            }
+        }
+        ranges
+    }
+
+    /// Builds a deterministic [`AckWindowRequest`] carrying `last_applied_seq` and selective NACKs.
+    pub fn build_ack_window(&self, lease_id: &str, max_ranges: usize) -> AckWindowRequest {
+        AckWindowRequest {
+            lease_id: lease_id.to_owned(),
+            ack_through_seq: self.last_applied_seq,
+            nack_ranges: self.missing_ranges(max_ranges),
+        }
+    }
+
     /// Marks catch-up complete up to `caught_up_seq` and drains contiguous buffered batches.
     pub fn complete_delta(&mut self, caught_up_seq: u64) -> Vec<DeltaBatch> {
         if caught_up_seq > self.last_applied_seq {
@@ -107,6 +142,8 @@ mod tests {
             to_seq,
             prev_to_seq,
             coalesced: false,
+            encoding: None,
+            wire_bytes: None,
             events: Vec::new(),
         }
     }
@@ -165,5 +202,34 @@ mod tests {
             BatchDecision::BufferOverflowReconcile
         );
         assert_eq!(tracker.buffered_len(), 0);
+    }
+
+    #[test]
+    fn builds_ack_window_and_missing_ranges() {
+        let mut tracker = GapTracker::new(10, 8);
+        assert!(matches!(
+            tracker.on_batch(batch(13, 15)),
+            BatchDecision::NeedDelta { .. }
+        ));
+        assert!(matches!(
+            tracker.on_batch(batch(18, 20)),
+            BatchDecision::NeedDelta { .. }
+        ));
+        let ack = tracker.build_ack_window("nsp_1", 8);
+        assert_eq!(ack.lease_id, "nsp_1");
+        assert_eq!(ack.ack_through_seq, 10);
+        assert_eq!(
+            ack.nack_ranges,
+            vec![
+                SeqRange {
+                    from_seq: 11,
+                    to_seq: 13
+                },
+                SeqRange {
+                    from_seq: 16,
+                    to_seq: 18
+                }
+            ]
+        );
     }
 }
