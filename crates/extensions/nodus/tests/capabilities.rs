@@ -12,9 +12,6 @@ const CAPABILITIES: &str = r#"
 {
   "contract": "nodus-1",
   "features": [
-    "feed_accounts",
-    "events",
-    "sync_token",
     "admin",
     "moderation",
     "scanners",
@@ -84,7 +81,9 @@ const CAPABILITIES: &str = r#"
     "push",
     "media_library",
     "libraries",
-    "library_progress"
+    "library_progress",
+    "groups",
+    "attendance"
   ]
 }
 "#;
@@ -94,18 +93,19 @@ fn a_real_capabilities_payload_decodes_and_round_trips() {
     let capabilities: Capabilities =
         serde_json::from_str(CAPABILITIES).expect("decode capabilities");
     assert_eq!(capabilities.contract, CONTRACT_VERSION);
-    assert_eq!(capabilities.features.len(), 73);
+    assert_eq!(capabilities.features.len(), 72);
     assert_eq!(
         capabilities.features.first().map(String::as_str),
-        Some("feed_accounts")
+        Some("admin")
     );
     assert_eq!(
         capabilities.features.last().map(String::as_str),
-        Some("library_progress")
+        Some("attendance")
     );
     for name in [
         "batch",
-        "events",
+        "groups",
+        "attendance",
         "protocol",
         "admin_protocol",
         "library_progress",
